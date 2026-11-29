@@ -1,0 +1,1695 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0b1220">
+<title>AirPong</title>
+<!--
+  AirPong: a phone-as-paddle table tennis swing trainer + rally simulator. Single file, no dependencies.
+  Structure of the script block:
+    1. PURE logic (no DOM): sports config, swing detector, path reconstruction, ball physics
+    2. State + storage, sound (WebAudio), motion sensors, engine glue
+    3. UI: navigation, Home, Trainer, Drills, Stats
+    4. Replay (3D-ish shot viewer)
+    5. First-person 3D scene renderer (room, table, opponent, hand + paddle)
+    6. Simulator (rally / ball machine / targets), movement input
+  Re-brand: change the name above, the CSS variables below, and APP_NAME in the script.
+  Motion sensors need HTTPS (or localhost). On desktop, drag in the pad / canvas or press Space.
+-->
+<style>
+:root{--bg:#0b1220;--panel:#131c2e;--panel2:#1a2640;--line:#26345a;--text:#e8eefc;--muted:#8fa0c2;--accent:#c6f432;--accent2:#4cc9f0;--danger:#ff5d73;--r:18px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;touch-action:manipulation}
+#app{position:fixed;inset:0;display:flex;flex-direction:column;max-width:720px;margin:0 auto}
+.screens{flex:1;position:relative;overflow:hidden}
+.screen{position:absolute;inset:0;overflow-y:auto;padding:12px 14px 24px;display:none}
+.screen.active{display:block}
+nav{display:flex;background:#0a101d;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;color:var(--muted);padding:11px 0 10px;font:700 10.5px system-ui;letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+nav button.on{color:var(--accent);box-shadow:inset 0 2px 0 var(--accent)}
+h1,h2,h3{margin:0}
+h1{font-size:24px;letter-spacing:-.02em}
+h2{font-size:19px}
+h3{font-size:14px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.05em;margin:16px 0 8px}
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.muted{color:var(--muted)}
+.small{font-size:12.5px}
+.chip{font:600 11.5px system-ui;padding:4px 10px;border-radius:99px;background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+.chip.ok{color:#0b1220;background:var(--accent);border-color:var(--accent)}
+.chip.demo{color:#0b1220;background:var(--accent2);border-color:var(--accent2)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-bottom:12px}
+.row{display:flex;gap:10px;align-items:center}
+.row.wrap{flex-wrap:wrap}
+.grow{flex:1}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px 14px;text-align:left;color:var(--text);cursor:pointer;font:inherit}
+.tile b{display:block;font-size:16px;margin-bottom:2px}
+.tile span{color:var(--muted);font-size:12.5px}
+.tile:active,.btn:active{transform:scale(.98)}
+.btn{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:10px 14px;font:600 14px system-ui;cursor:pointer}
+.btn.primary{background:var(--accent);color:#0b1220;border-color:var(--accent)}
+.btn.danger{color:var(--danger)}
+.btn.sm{padding:6px 10px;font-size:12.5px;border-radius:10px}
+.seg{display:flex;background:#0e1626;border:1px solid var(--line);border-radius:12px;padding:3px;gap:3px}
+.seg button{flex:1;background:none;border:0;color:var(--muted);padding:8px 6px;border-radius:9px;font:600 13px system-ui;cursor:pointer}
+.seg button.on{background:var(--accent);color:#0b1220}
+select,input[type=number],input[type=text]{background:#0e1626;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:inherit;max-width:100%}
+input[type=range]{width:100%;accent-color:var(--accent)}
+label.t{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #1d2947}
+label.t:last-child{border-bottom:0}
+.hero{display:flex;gap:14px;align-items:center}
+.ring{position:relative;width:118px;height:118px;flex:none}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:10}
+.ring .rt{stroke:#1f2d4e}
+.ring .rf{stroke:var(--accent);stroke-linecap:round;transition:stroke-dashoffset .5s}
+.ring-t{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.ring-t b{font-size:30px;line-height:1}
+.ring-t span{font-size:12px;color:var(--muted)}
+.hero-r{flex:1;display:flex;flex-direction:column;gap:10px;min-width:0}
+canvas{display:block;width:100%}
+#gauge{height:auto;aspect-ratio:600/260;margin:6px 0}
+#live{height:auto;aspect-ratio:600/360;background:#0d1526;border:1px solid var(--line);border-radius:var(--r);margin:2px 0}
+.stats3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:6px 0 12px}
+.stats3 div{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px;text-align:center}
+.stats3 span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.stats3 b{font-size:21px}
+.pad{border:2px dashed var(--line);border-radius:var(--r);padding:26px 10px;text-align:center;color:var(--muted);margin:12px 0;touch-action:none;user-select:none;-webkit-user-select:none}
+.pad.live{border-color:var(--accent2);color:var(--accent2)}
+.log{font:12.5px ui-monospace,Menlo,monospace;color:var(--muted);display:flex;flex-direction:column;gap:3px}
+.drill{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #1d2947}
+.drill:last-child{border-bottom:0}
+.drill .grow b{display:block}
+#runner{position:fixed;inset:0;z-index:20;background:rgba(7,11,20,.97);display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
+#runner.on{display:flex}
+#rn-count{font-size:112px;line-height:1;font-weight:800;color:var(--accent);letter-spacing:-.04em}
+#rn-step{font-size:26px;font-weight:700}
+.bar{width:100%;max-width:420px;height:8px;border-radius:9px;background:#1f2d4e;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}
+#rp-canvas{height:300px;background:#0d1526;border:1px solid var(--line);border-radius:var(--r);touch-action:none}
+.rp-info{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.rp-info .chip{font-size:12.5px}
+.saved{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #1d2947}
+.saved .grow{min-width:0}
+.saved b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s-sim{padding:0;overflow:hidden}
+#sim-canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.hud{position:absolute;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:flex-start;padding:10px 12px;pointer-events:none;gap:8px}
+.hud .big{font-size:34px;font-weight:800;line-height:1;text-shadow:0 2px 8px rgba(0,0,0,.5)}
+.hud .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;opacity:.8}
+.simctl{position:absolute;left:10px;right:10px;bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.simctl select{flex:1;min-width:0}
+#sim-msg{position:absolute;left:0;right:0;top:34%;text-align:center;font-size:30px;font-weight:800;text-shadow:0 2px 12px rgba(0,0,0,.6);pointer-events:none;opacity:0;transition:opacity .25s}
+#sim-msg.on{opacity:1}
+#toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:#0e1626;border:1px solid var(--line);padding:9px 14px;border-radius:99px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:30;max-width:90%;text-align:center}
+#toast.on{opacity:1}
+.bars{height:150px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:6px 12px}
+.kv span{color:var(--muted)}
+
+/* ---- v3: landscape / TV layout, immersive simulator ---- */
+#s-sim .simctl{left:auto;right:12px;bottom:10px;max-width:70%;justify-content:flex-end}
+#s-sim .simctl select{flex:none;max-width:160px;background:rgba(10,16,29,.78);backdrop-filter:blur(4px)}
+#s-sim .simctl .btn:not(.primary){background:rgba(10,16,29,.78);backdrop-filter:blur(4px)}
+#sim-menu{position:absolute;left:10px;top:10px;z-index:3;width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:rgba(10,16,29,.7);color:var(--text);font-size:18px;cursor:pointer}
+.hud{padding-left:58px}
+body.sim .hud,body.sim .hud *{text-shadow:0 1px 3px rgba(0,0,0,.85),0 0 10px rgba(0,0,0,.5);color:#fff}
+.hint{position:absolute;top:46%;font:800 22px system-ui;padding:8px 14px;border-radius:14px;background:rgba(198,244,50,.9);color:#0b1220;opacity:0;transition:opacity .15s;pointer-events:none}
+.hint.on{opacity:1}#hint-l{left:12px}#hint-r{right:12px}
+#joy{position:absolute;left:16px;bottom:16px;width:118px;height:118px;border-radius:50%;background:rgba(10,16,29,.45);border:2px solid rgba(255,255,255,.25);touch-action:none;z-index:3}
+#joy i{position:absolute;left:50%;top:50%;width:48px;height:48px;margin:-24px 0 0 -24px;border-radius:50%;background:rgba(198,244,50,.85);pointer-events:none}
+#rotate{display:none}
+body:not(.sim) #joy,body:not(.sim) #sim-menu{display:none}
+@media (orientation:landscape){
+  #app{max-width:none;flex-direction:row-reverse;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+  nav{flex-direction:column;width:84px;border-top:0;border-right:1px solid var(--line);justify-content:center;padding-bottom:0}
+  nav button{padding:14px 0;flex:none;font-size:10.5px}
+  nav button.on{box-shadow:inset 3px 0 0 var(--accent)}
+  .screen{padding:10px 26px 20px}
+  .screen:not(#s-sim):not(#s-replay) > *{max-width:1080px;margin-left:auto;margin-right:auto}
+  .grid2{grid-template-columns:repeat(4,1fr)}
+  .tr2{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+  #rp-canvas{height:calc(100vh - 230px);min-height:220px}
+  body.sim nav{display:none}
+  body.sim.navshow nav{display:flex;position:fixed;left:0;top:0;bottom:0;z-index:25;background:rgba(10,16,29,.96)}
+  #s-sim{padding:0}
+  .hud .big{font-size:40px}
+}
+@media (orientation:portrait){
+  body.sim #rotate{display:flex;position:absolute;inset:0;z-index:5;align-items:center;justify-content:center;background:rgba(7,11,20,.88);font:700 20px system-ui;text-align:center;padding:30px}
+}
+@media (max-height:480px) and (orientation:landscape){
+  #joy{width:104px;height:104px}.hud .big{font-size:30px}#sim-msg{font-size:26px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="screens">
+
+    <!-- HOME -->
+    <section class="screen active" id="s-home">
+      <div class="top"><h1 id="app-name">AirPong</h1><span class="chip" id="sensor-chip">sensors off</span></div>
+      <div class="card hero">
+        <div class="ring"><svg viewBox="0 0 120 120"><circle class="rt" cx="60" cy="60" r="52"/><circle class="rf" id="ring-fill" cx="60" cy="60" r="52" stroke-dasharray="326.7" stroke-dashoffset="326.7"/></svg>
+          <div class="ring-t"><b id="ring-n">0</b><span id="ring-g">/ 20 today</span></div></div>
+        <div class="hero-r">
+          <div class="chip" style="align-self:flex-start">Table tennis</div>
+          <div class="muted small" id="streak-line">&nbsp;</div>
+          <button class="btn primary" id="btn-enable">Enable motion sensors</button>
+        </div>
+      </div>
+      <div class="grid2">
+        <button class="tile" data-go="train"><b>Swing Trainer</b><span>Whip it, hear the ping</span></button>
+        <button class="tile" data-go="sim"><b>Simulator</b><span>Rally, machine, targets</span></button>
+        <button class="tile" data-go="drills"><b>Drills</b><span>Guided with a coach voice</span></button>
+        <button class="tile" data-go="replay"><b>Shot Replay</b><span>Your swing path in 3D</span></button>
+      </div>
+      <details class="card" id="settings">
+        <summary><b>Settings</b></summary>
+        <h3>Daily goal</h3>
+        <div class="row"><div class="seg grow" id="goal-seg"><button data-goal="10">10</button><button data-goal="20">20</button><button data-goal="30">30</button><button data-goal="40">40</button></div><input type="number" id="goal-custom" min="1" max="999" style="width:78px" placeholder="any"></div>
+        <h3>Preferences</h3>
+        <label class="t">Speed units <select id="set-units"><option value="kmh">km/h</option><option value="mph">mph</option></select></label>
+        <label class="t">Dominant hand <select id="set-hand"><option value="R">Right</option><option value="L">Left</option></select></label>
+        <label class="t">Hit sounds <input type="checkbox" id="set-sound"></label>
+        <label class="t">Coach voice <input type="checkbox" id="set-voice"></label>
+        <label class="t">Vibration <input type="checkbox" id="set-vibe"></label>
+        <h3>Motion</h3>
+        <label class="t">Motion source <select id="set-source"><option value="phone">This phone</option><option value="controller">Game controller (Android app)</option></select></label>
+        <label class="t">Paddle face <select id="set-face"><option value="-1">Back of device faces the table</option><option value="1">Front of device faces the table</option></select></label>
+        <div class="row" style="padding-top:8px"><button class="btn sm" id="set-cal">Calibrate ready pose</button><span class="muted small" id="cal-state">default</span></div>
+        <div class="muted small" style="margin-top:6px">Hold the paddle in your ready position, head up, keep still 2 s. Works for the phone or a controller held any way.</div>
+        <h3>Data</h3>
+        <button class="btn danger sm" id="btn-reset">Erase all saved data</button>
+      </details>
+      <p class="muted small">Hold the phone like a paddle handle, swing, and the ping plays once the paddle head is really moving.</p>
+    </section>
+
+    <!-- TRAINER -->
+    <section class="screen" id="s-train">
+      <div class="top"><h2>Swing Trainer</h2><div class="row"><span class="chip" id="t-count">0 today</span><span class="chip" id="t-sport">Table tennis</span></div></div>
+      <div class="seg" id="mode-seg"><button data-mode="whip">Whip</button><button data-mode="rally">Rally</button></div>
+      <div class="muted small" id="mode-help" style="margin:6px 2px 0"></div>
+      <div class="tr2"><div>
+      <canvas id="gauge" width="600" height="260"></canvas>
+      </div><div>
+      <canvas id="live" width="600" height="360"></canvas>
+      <div class="row wrap" style="margin:6px 0 10px"><button class="btn sm" id="cal-btn">Calibrate</button><button class="btn sm" id="view-btn">Re-zero view</button><span class="chip" id="live-src">phone</span></div>
+      <div class="stats3">
+        <div><span>Last paddle</span><b id="t-last">–</b></div>
+        <div><span>Ball est.</span><b id="t-ball">–</b></div>
+        <div><span>Spin</span><b id="t-spin" style="font-size:15px">–</b></div>
+      </div>
+      <label class="muted small">Swing sensitivity <b id="sens-v" style="color:var(--text)">1.00×</b>
+        <input type="range" id="sens" min="50" max="150" value="100"></label>
+      </div></div>
+      <div class="pad" id="pad">Flick here to simulate a swing<br><small>(no motion sensor? drag fast, or press Space)</small></div>
+      <div class="log" id="t-log"></div>
+    </section>
+
+    <!-- DRILLS -->
+    <section class="screen" id="s-drills">
+      <div class="top"><h2>Drills</h2><span class="chip" id="d-sport">Tennis</span></div>
+      <div class="card" id="drill-list"></div>
+      <h3>Build your own</h3>
+      <div class="card">
+        <div class="row wrap">
+          <input type="text" id="bd-stroke" placeholder="Stroke (e.g. Forehands)" class="grow" value="Forehands">
+          <input type="number" id="bd-reps" min="1" max="200" value="10" style="width:70px">
+          <input type="number" id="bd-rest" min="0" max="120" value="10" style="width:70px">
+          <button class="btn sm" id="bd-add">Add step</button>
+        </div>
+        <div class="muted small" style="margin-top:6px">Fields: stroke name, reps, rest seconds.</div>
+        <div id="bd-steps" class="small" style="margin:8px 0"></div>
+        <div class="row"><input type="text" id="bd-name" placeholder="Drill name" class="grow"><button class="btn primary sm" id="bd-save">Save drill</button></div>
+      </div>
+    </section>
+
+    <!-- REPLAY -->
+    <section class="screen" id="s-replay">
+      <div class="top"><h2>Shot Replay</h2><span class="chip" id="rp-sport">Tennis</span></div>
+      <canvas id="rp-canvas"></canvas>
+      <div class="rp-info" id="rp-info"></div>
+      <div class="row"><button class="btn sm" id="rp-play">Play</button>
+        <select id="rp-speed"><option value="1">1×</option><option value="0.5" selected>0.5×</option><option value="0.25">0.25×</option><option value="0.1">0.1×</option></select>
+        <input type="range" id="rp-scrub" min="0" max="1000" value="0" class="grow">
+        <button class="btn sm" id="rp-save">Save</button></div>
+      <p class="muted small">Drag to orbit, pinch or scroll to zoom. The ribbon is colored by paddle-head speed. The path is rebuilt from the gyroscope, so it shows the shape of the swing, not exact positions.</p>
+      <h3>Saved shots</h3>
+      <div id="rp-list"></div>
+    </section>
+
+    <!-- STATS -->
+    <section class="screen" id="s-stats">
+      <div class="top"><h2>Stats</h2><span class="chip" id="st-sport">Tennis</span></div>
+      <div class="card"><div class="kv" id="st-grid"></div></div>
+      <h3>Swings per day (last 14 days)</h3>
+      <div class="card"><canvas id="st-bars" class="bars" width="640" height="300"></canvas></div>
+      <h3>Stroke mix</h3>
+      <div class="card" id="st-mix"></div>
+      <h3>Best speeds</h3>
+      <div class="card" id="st-best"></div>
+    </section>
+
+    <!-- SIMULATOR -->
+    <section class="screen" id="s-sim">
+      <canvas id="sim-canvas"></canvas>
+      <button id="sim-menu" aria-label="Menu">&#9776;</button>
+      <div class="hud">
+        <div><div class="lbl">Rally</div><div class="big" id="sim-rally">0</div></div>
+        <div style="text-align:center"><div class="lbl" id="sim-sub">Best</div><div class="big" id="sim-best">0</div><div class="lbl" id="sim-in">&nbsp;</div></div>
+        <div style="text-align:right"><div class="lbl">Last shot</div><div class="big" id="sim-speed">–</div><div class="lbl" id="sim-spin">&nbsp;</div></div>
+      </div>
+      <div id="sim-msg"></div>
+      <div class="hint" id="hint-l">&#9664; move</div><div class="hint" id="hint-r">move &#9654;</div>
+      <div id="joy"><i id="joyk"></i></div>
+      <div class="simctl">
+        <select id="sim-mode"><option value="rally">Rally vs opponent</option><option value="machine">Ball machine</option><option value="target">Targets</option></select>
+        <select id="sim-diff"><option value="0">Easy</option><option value="1" selected>Medium</option><option value="2">Hard</option></select>
+        <select id="sim-move" title="How you move around the table"><option value="auto">Move: auto</option><option value="assist">Move: assist</option><option value="manual">Move: manual</option><option value="walk">Move: walk (steps)</option></select>
+        <button class="btn" id="sim-edge" title="Stand at your real table edge, then press">Set table edge</button>
+        <button class="btn primary" id="sim-start">Start</button>
+      </div>
+      <div id="rotate">Rotate your phone to landscape</div>
+    </section>
+
+  </div>
+  <nav id="nav">
+    <button data-go="home" class="on">Home</button>
+    <button data-go="train">Train</button>
+    <button data-go="sim">Sim</button>
+    <button data-go="drills">Drills</button>
+    <button data-go="replay">Replay</button>
+    <button data-go="stats">Stats</button>
+  </nav>
+</div>
+
+<div id="runner">
+  <div class="muted small" id="rn-sub">Drill</div>
+  <div id="rn-step">Forehands</div>
+  <div id="rn-count">0</div>
+  <div class="bar"><i id="rn-bar"></i></div>
+  <div class="row"><button class="btn" id="rn-pause">Pause</button><button class="btn danger" id="rn-stop">Stop</button></div>
+</div>
+<div id="toast"></div>
+
+<script>
+'use strict';
+const APP_NAME = 'AirPong';
+/* ==== PURE:BEGIN (no DOM below this line until PURE:END; tested in node) ==== */
+const DEG = Math.PI / 180;
+const G = 9.81;
+const SENSOR_MAX_DPS = 2000;           // typical phone gyro range; used for the "≥" saturation flag
+const MAX_PATH_POINTS = 140;           // points kept per saved shot
+
+/* ---- Per-sport tuning. L = effective hand-to-sweet-spot distance (m); ballK = racket speed -> ball speed ---- */
+const SPORTS = {
+  // Table tennis only. L = effective pivot-to-paddle distance (m, arm + paddle); ballK = paddle speed -> ball speed.
+  // court: table 2.74 x 1.525 m, top at 0.76 m, net top at 0.9125 m (absolute height).
+  tabletennis: { name: 'Table tennis', L: 0.55, ballK: 1.5, hitV: 7.0, startV: 3.0, maxV: 16, bounceE: 0.88, ballR: 0.02, ballColor: '#ff9f1c', surface: '#1f5fae', apron: '#0d2a4d',
+                 court: { hl: 1.37, hw: 0.7625, net: 0.9125, netMargin: 0.07, tableY: 0.76, svc: 0, kitchen: 0, walls: false } }
+};
+
+/* ---- tiny vector / quaternion helpers ---- */
+const V = {
+  add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+  mul: (a, k) => [a[0] * k, a[1] * k, a[2] * k],
+  dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  len: a => Math.hypot(a[0], a[1], a[2]),
+  norm: a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
+};
+const Q = {
+  mul: (a, b) => [a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+                  a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1], a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]],
+  fromRate(w, dt) { // rotation by angular rate w (rad/s, body frame) over dt
+    const th = Math.hypot(w[0], w[1], w[2]) * dt; if (th < 1e-9) return [1, 0, 0, 0];
+    const s = Math.sin(th / 2) / Math.hypot(w[0], w[1], w[2]);
+    return [Math.cos(th / 2), w[0] * s, w[1] * s, w[2] * s];
+  },
+  rot(q, v) { // q * v * q^-1
+    const u = [q[1], q[2], q[3]], t = V.mul(V.cross(u, v), 2);
+    return V.add(V.add(v, V.mul(t, q[0])), V.cross(u, t));
+  },
+  norm(q) { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return q.map(x => x / l); },
+  conj: q => [q[0], -q[1], -q[2], -q[3]]
+};
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const speedColor = (v, vmax) => `hsl(${Math.round(210 - 210 * clamp(v / vmax, 0, 1))} 90% 55%)`; // blue -> red
+
+/* ---- Swing detector: feed it gyro samples, it emits start / hit / end ----
+   sample = { t (ms), wx, wy, wz (rad/s, device axes), ax, ay, az (m/s^2 incl. gravity) }
+   Racket-head speed = |angular rate perpendicular to the handle| * L. The phone's long axis (y) is the handle,
+   so spinning the handle (pronation) is ignored because it does not move the head. */
+class SwingDetector {
+  constructor(cfg) {
+    this.cfg = Object.assign({ L: 0.7, startV: 3.2, endV: 2.2, endHoldMs: 150, minPeakV: 4.5, hitV: 9, cooldownMs: 300,
+                               maxDurMs: 2500, prerollMs: 220, ignoreHandleAxis: true, h: [0, 1, 0] }, cfg || {});
+    this.reset();
+  }
+  reset() { this.state = 'idle'; this.vf = 0; this._pt = null; this._accel = 0; this.pre = []; this.buf = null; this.lastHitT = -1e9; this.belowSince = null; }
+  /* head speed = angular rate perpendicular to the handle (unit vector h in device axes) * L */
+  speedOf(s) {
+    let wx = s.wx, wy = s.wy, wz = s.wz;
+    if (this.cfg.ignoreHandleAxis) { const h = this.cfg.h, d = wx * h[0] + wy * h[1] + wz * h[2]; wx -= d * h[0]; wy -= d * h[1]; wz -= d * h[2]; }
+    return Math.sqrt(wx * wx + wy * wy + wz * wz) * this.cfg.L;
+  }
+  feed(s) {
+    const c = this.cfg, out = [];
+    const raw = this.speedOf(s);
+    const prevVf = this.vf, dtS = this._pt != null ? Math.max(0.001, (s.t - this._pt) / 1000) : 0.016;
+    this.vf += (raw - this.vf) * 0.7;
+    this._accel = (this.vf - prevVf) / dtS; this._pt = s.t;
+    const sat = Math.max(Math.abs(s.wx), Math.abs(s.wy), Math.abs(s.wz)) >= 0.97 * SENSOR_MAX_DPS * DEG;
+    s = Object.assign({}, s, { v: raw, sat });
+    if (this.state === 'idle') {
+      this.pre.push(s);
+      while (this.pre.length && s.t - this.pre[0].t > c.prerollMs) this.pre.shift();
+      if (this.vf >= c.startV) {
+        this.state = 'swing'; this.buf = this.pre; this.pre = [];
+        this.peak = 0; this.peakT = s.t; this.hit = false; this.contactDone = false; this.hitT = 0; this.sat = false; this.startT = s.t; this.belowSince = null;
+        out.push({ type: 'start', t: s.t });
+        this._track(s, out);
+      }
+    } else {
+      this.buf.push(s);
+      this._track(s, out);
+    }
+    return out;
+  }
+  _track(s, out) {
+    const c = this.cfg;
+    if (s.v > this.peak) { this.peak = s.v; this.peakT = s.t; }
+    if (s.sat) this.sat = true;
+    if (!this.hit && this.vf >= c.hitV && s.t - this.lastHitT >= c.cooldownMs) {
+      this.hit = true; this.hitT = s.t; this.lastHitT = s.t;
+      out.push({ type: 'hit', t: s.t, speed: this.vf, accel: this._accel });
+    }
+    // contact = the moment of peak paddle speed, confirmed once speed has dropped ~10% below the peak
+    if (this.hit && !this.contactDone && this.vf <= this.peak * 0.9 && s.t - this.peakT >= 6) {
+      this.contactDone = true; out.push({ type: 'contact', t: this.peakT, peakV: this.peak });
+    }
+    let done = false;
+    if (this.vf < c.endV) { if (this.belowSince == null) this.belowSince = s.t; if (s.t - this.belowSince >= c.endHoldMs) done = true; }
+    else this.belowSince = null;
+    if (s.t - this.startT > c.maxDurMs) done = true;
+    if (done) {
+      this.state = 'idle';
+      if (this.hit && !this.contactDone) { this.contactDone = true; out.push({ type: 'contact', t: this.peakT, peakV: this.peak }); }
+      if (this.peak >= c.minPeakV) {
+        out.push({ type: 'end', swing: { samples: this.buf, peakV: this.peak, peakT: this.peakT, startT: this.buf[0].t, endT: s.t,
+                                        dur: s.t - this.startT, hit: this.hit, hitT: this.hitT, sat: this.sat } });
+      } else out.push({ type: 'cancel' });
+      this.buf = null; this.pre = []; this.vf = 0;
+    }
+  }
+}
+
+const ballSpeedFrom = (peakV, sport) => peakV * SPORTS[sport].ballK;
+
+/* ---- Rebuild the racket-head path from gyro rates (quaternion integration; shows swing shape, drifts if long) ---- */
+function reconstructPath(samples, L, vis) {
+  vis = vis || 1.6;                                   // visual scale so the arc is easy to see
+  const n0 = Math.min(4, samples.length);
+  let g = [0, 0, 0];
+  for (let i = 0; i < n0; i++) g = V.add(g, [samples[i].ax, samples[i].ay, samples[i].az]);
+  let up = V.len(g) > 1 ? V.norm(g) : [0, 0, 1];      // stationary accelerometer points "up" in device axes
+  const proj = a => { const d = V.dot(a, up); return V.sub(a, V.mul(up, d)); };
+  let f = proj([0, 1, 0]);
+  if (V.len(f) < 0.25) f = proj([0, 0, -1]);          // handle upright: face "forward" = away from screen
+  f = V.norm(f);
+  const right = V.cross(f, up);                       // physical right of someone facing f
+  const toWorld = v => ({ x: V.dot(v, right), y: V.dot(v, up), z: V.dot(v, f) });
+  let q = [1, 0, 0, 0];
+  const pts = [];
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (i > 0) {
+      const dt = clamp((s.t - samples[i - 1].t) / 1000, 0.001, 0.05);
+      q = Q.norm(Q.mul(q, Q.fromRate([s.wx, s.wy, s.wz], dt)));
+    }
+    const head = toWorld(Q.rot(q, [0, L * vis, 0]));
+    pts.push({ t: s.t, p: head, n: toWorld(Q.rot(q, [0, 0, 1])), w: toWorld(Q.rot(q, [1, 0, 0])), v: s.v });
+  }
+  return pts;
+}
+
+/* Rough stroke guess from the reconstructed path (tune for your own grip). */
+function classifyStroke(path, peakV, dur, hand, vmax) {
+  if (!path.length) return 'Swing';
+  vmax = vmax || 16;
+  let pi = 0; for (let i = 1; i < path.length; i++) if (path[i].v > path[pi].v) pi = i;
+  const a = path[Math.max(0, pi - 2)].p, b = path[Math.min(path.length - 1, pi + 2)].p;
+  const dx = b.x - a.x, dy = b.y - a.y, R = Math.hypot(path[pi].p.x, path[pi].p.y, path[pi].p.z) || 1;
+  const across = hand === 'L' ? dx : -dx;             // right-hander forehand sweeps right -> left
+  if (path[pi].p.y > 0.48 * R && dy < 0 && peakV > 0.55 * vmax) return 'Smash';
+  if (dur < 260 && peakV < 0.5 * vmax) return 'Block';
+  if (dy > 0.12 * R && peakV > 0.3 * vmax) return across >= 0 ? 'Forehand loop' : 'Backhand loop';
+  return across >= 0 ? 'Forehand' : 'Backhand';
+}
+
+/* Keep a replay light enough for localStorage */
+function compactPath(path) {
+  const step = Math.max(1, Math.ceil(path.length / MAX_PATH_POINTS)), out = [];
+  const r = x => Math.round(x * 1000) / 1000;
+  for (let i = 0; i < path.length; i += step) {
+    const q = path[i]; out.push({ t: Math.round(q.t - path[0].t), p: [r(q.p.x), r(q.p.y), r(q.p.z)], n: [r(q.n.x), r(q.n.y), r(q.n.z)], w: [r(q.w.x), r(q.w.y), r(q.w.z)], v: r(q.v) });
+  }
+  return out;
+}
+
+/* ---- Ball physics for the simulator (x lateral, y up, z along court; net at z = 0) ---- */
+function planShot(p0, tgt, T0, C) {
+  // ballistic velocity that lands on tgt after T seconds; lengthen T until the net is cleared
+  let T = T0, v = null;
+  for (let i = 0; i < 80; i++) {
+    v = { x: (tgt.x - p0.x) / T, y: (tgt.y - p0.y + 0.5 * G * T * T) / T, z: (tgt.z - p0.z) / T };
+    const tn = (0 - p0.z) / v.z;
+    if (!(tn > 0 && tn < T)) break;
+    const yn = p0.y + v.y * tn - 0.5 * G * tn * tn;
+    if (yn >= C.net + (C.netMargin == null ? 0.2 : C.netMargin)) break;
+    T += 0.03;
+  }
+  return { v, T };
+}
+/* ---- spin physics constants ---- */
+const KM = 1.3e-3;          // Magnus: acceleration = KM * (spin x velocity)
+const MU_TABLE = 0.25;      // ball-table friction
+const SPIN_PER_MS = 50;     // ball spin (rad/s) per m/s of paddle brush speed
+const SPIN_MAX = 750;       // rad/s, about 7100 rpm
+const POWER_VREF = 16.5;    // paddle-head speed (m/s) that counts as full power
+
+/* Ball step. b.w = [wx, wy, wz] spin in rad/s (same numeric frame as position: x right, y up, z toward the far end).
+   Spin curves the flight (Magnus) and changes the bounce (topspin kicks forward, backspin slows, sidespin kicks sideways). */
+function stepBall(b, dt, C, e, r) {
+  const ev = [], pz = b.z, py = b.y;
+  const w = b.w || (b.w = [0, 0, 0]);
+  if (w[0] || w[1] || w[2]) {
+    b.vx += KM * (w[1] * b.vz - w[2] * b.vy) * dt;
+    b.vy += KM * (w[2] * b.vx - w[0] * b.vz) * dt;
+    b.vz += KM * (w[0] * b.vy - w[1] * b.vx) * dt;
+    const k = 1 - 0.12 * dt; w[0] *= k; w[1] *= k; w[2] *= k;
+  }
+  b.vy -= G * dt;
+  b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+  if (((pz < 0 && b.z >= 0) || (pz > 0 && b.z <= 0)) && b.y < C.net && Math.abs(b.x) < C.hw + 0.15) {   // clipped the net
+    b.z = pz; b.vz *= -0.12; b.vx *= 0.3; b.vy = Math.max(b.vy, 0); ev.push({ type: 'net' });
+  }
+  const ty = C.tableY || 0;
+  if (ty && b.vy < 0 && Math.abs(b.x) <= C.hw && Math.abs(b.z) <= C.hl && py - r >= ty - 0.002 && b.y - r <= ty) {   // table top
+    const vin = -b.vy;
+    b.y = ty + r; b.vy = vin * e; b.bounces++;
+    const ux = b.vx + r * w[2], uz = b.vz - r * w[0], um = Math.hypot(ux, uz);       // slip velocity at the contact point
+    if (um > 1e-6) {
+      const J = Math.min(MU_TABLE * (1 + e) * vin, um / 2.5), dx = -J * ux / um, dz = -J * uz / um;   // hollow ball: slip reduced by 2.5*J
+      b.vx += dx; b.vz += dz; w[0] -= 1.5 * dz / r; w[2] += 1.5 * dx / r;
+    }
+    ev.push({ type: 'bounce', x: b.x, z: b.z, n: b.bounces, table: true });
+  } else if (b.y <= r && b.vy < 0) {                                       // floor
+    b.y = r; b.vy = -b.vy * 0.5; b.vx *= 0.7; b.vz *= 0.7; b.bounces++;
+    ev.push({ type: 'bounce', x: b.x, z: b.z, n: b.bounces, floor: true });
+    if (Math.abs(b.vy) < 0.6) b.vy = 0;
+  }
+  return ev;
+}
+
+/* Fly a ball (with spin) until its first bounce or net hit. */
+function simulateFlight(p0, v, w, C, r) {
+  const b = { x: p0.x, y: p0.y, z: p0.z, vx: v.x, vy: v.y, vz: v.z, bounces: 0, w: w ? w.slice() : [0, 0, 0] };
+  for (let i = 0; i < 1000; i++) {
+    for (const q of stepBall(b, 1 / 240, C, 0.88, r)) {
+      if (q.type === 'net') return { ok: true, net: true, x: b.x, z: b.z };
+      if (q.type === 'bounce') return { ok: true, net: false, x: q.x, z: q.z, table: !!q.table };
+    }
+  }
+  return { ok: false };
+}
+
+/* Like planShot, but the ball lands on the target even with spin (iterates the aim point against the simulated landing). */
+function solveShot(p0, tgt, T0, C, w, r) {
+  r = r || 0.02;
+  if (!w || !(w[0] || w[1] || w[2])) return planShot(p0, tgt, T0, C);
+  let best = null, T = T0;
+  for (let outer = 0; outer < 6; outer++) {
+    let aim = { x: tgt.x, y: tgt.y, z: tgt.z }, lastErr = Infinity, step = 1;
+    for (let it = 0; it < 14; it++) {
+      const pl = planShot(p0, aim, T, C), res = simulateFlight(p0, pl.v, w, C, r);
+      if (!res.ok) break;
+      if (res.net) break;                                              // clipped the net: raise the arc and retry
+      const ex = res.x - tgt.x, ez = res.z - tgt.z, err = Math.hypot(ex, ez);
+      if (res.table && (!best || err < best.err)) best = { v: pl.v, T: pl.T, err };
+      if (err < 0.015) return { v: best.v, T: best.T };
+      if (err > lastErr) step *= 0.5;
+      lastErr = err; aim = { x: aim.x - ex * step, y: aim.y, z: aim.z - ez * step };
+    }
+    if (best && best.err < 0.05) return { v: best.v, T: best.T };
+    T += 0.06;
+  }
+  return best ? { v: best.v, T: best.T } : planShot(p0, tgt, T0, C);
+}
+
+/* ---- Spin from the paddle's motion at contact ----
+   v = paddle-head velocity, n = face normal (both polar vectors in the world frame: x right, y up, z forward).
+   The face that moves into the ball is the hitting face. Velocity along the face drags the ball surface (brush) and creates spin:
+   brushing up = topspin, brushing down = backspin, brushing sideways = sidespin. Needs some normal speed to grip. */
+function spinLabel(top, side) {
+  const mag = Math.hypot(top, side);
+  if (mag < 60) return 'Flat';
+  const t = Math.abs(top) > 0.35 * mag, s = Math.abs(side) > 0.35 * mag, tn = top > 0 ? 'Topspin' : 'Backspin', sn = side > 0 ? 'right' : 'left';
+  return t && s ? tn + ' + ' + sn + ' side' : t ? tn : 'Sidespin ' + sn;
+}
+function computeSpin(v, n) {
+  const none = { w: [0, 0, 0], rpm: 0, top: 0, side: 0, label: 'Flat', vt: 0, vn: 0, n: n || [0, 0, 1] };
+  if (!v || !n || !(V.len(v) > 0.5)) return none;
+  // the hitting face is the one pointing toward the table (z = forward); a backhand uses the device's other side
+  let nn = V.norm(n);
+  const sgn = Math.abs(nn[2]) > 0.2 ? Math.sign(nn[2]) : Math.sign(V.dot(v, nn) || 1);
+  if (sgn < 0) nn = V.mul(nn, -1);
+  const vn = Math.max(0, V.dot(v, nn)), vt = V.sub(v, V.mul(nn, V.dot(v, nn))), vtm = V.len(vt);
+  const q = clamp(vn / (0.5 * vtm + 0.5), 0, 1);
+  const mag = clamp(SPIN_PER_MS * vtm * (0.4 + 0.6 * q), 0, SPIN_MAX);
+  const c = V.cross(nn, vt), cm = V.len(c);
+  const w = cm > 1e-6 ? V.mul(c, -mag / cm) : [0, 0, 0];
+  return { w, rpm: V.len(w) * 60 / (2 * Math.PI), top: w[0], side: w[1], label: spinLabel(w[0], w[1]), vt: vtm, vn, n: nn };
+}
+/* Stroke name from the live motion: spin type + speed + which wing. across > 0 = forehand sweep. */
+function strokeFromSpin(spin, peakV, vmax, across, hi) {
+  const wing = across >= 0 ? 'Forehand' : 'Backhand', fast = peakV > 0.45 * vmax;
+  if (hi && peakV > 0.55 * vmax && Math.abs(spin.top) < 200) return 'Smash';
+  if (spin.rpm < 600 || Math.abs(spin.top) < 0.35 * Math.hypot(spin.top, spin.side) && Math.abs(spin.side) > 150) {
+    if (Math.abs(spin.side) > 150) return wing + ' sidespin';
+    return peakV < 0.45 * vmax ? 'Block' : wing + ' drive';
+  }
+  if (spin.top < 0) return fast ? wing + ' chop' : wing + ' push';
+  return fast ? wing + ' loop' : wing + ' drive';
+}
+
+/* ---- Live orientation tracker ----
+   Integrates the gyroscope into a quaternion and gently pulls it toward the accelerometer's gravity direction
+   (complementary / Mahony filter) whenever the accelerometer is mostly measuring gravity. Learns gyro bias while still.
+   Yaw has no absolute reference (no magnetometer), so it can slowly drift; it re-zeros whenever you calibrate.
+   Frames: device axes -> D0 (device axes at init). World = (right, up, forward) numbers projected from D0. */
+class Tracker {
+  constructor(cfg) { this.cfg = Object.assign({ L: 0.55, h: [0, 1, 0], face: -1, kp: 1.5, gTol: 1.6 }, cfg || {}); this.reset(); }
+  reset() { this.q = [1, 0, 0, 0]; this.ready = false; this.initN = 0; this.initSum = [0, 0, 0]; this.bias = [0, 0, 0]; this.lastT = null;
+            this.still = 0; this.stillSum = [0, 0, 0]; this.stillN = 0; this.up0 = [0, 1, 0]; this.w = [0, 0, 0]; this._basis(); }
+  setConfig(c) { Object.assign(this.cfg, c); this._basis(); }
+  initFromAccel(a) { const l = V.len(a); this.up0 = l > 1 ? V.mul(a, 1 / l) : [0, 1, 0]; this.q = [1, 0, 0, 0]; this.ready = true; this._basis(); }
+  _basis() {
+    const up = this.up0, h = V.norm(this.cfg.h), fz = [0, 0, this.cfg.face];
+    let nd = V.sub(fz, V.mul(h, V.dot(fz, h)));                       // face normal in device axes, perpendicular to the handle
+    if (V.len(nd) < 0.3) nd = V.sub([1, 0, 0], V.mul(h, h[0]));
+    this.hDev = h; this.nDev = V.norm(nd);
+    let f = V.sub(this.nDev, V.mul(up, V.dot(this.nDev, up)));        // "forward" = initial face direction, flattened
+    if (V.len(f) < 0.3) f = V.sub(h, V.mul(up, V.dot(h, up)));
+    if (V.len(f) < 0.3) f = V.sub([1, 0, 0], V.mul(up, up[0]));
+    this.f0 = V.norm(f); this.r0 = V.norm(V.cross(this.f0, up));
+  }
+  toWorld(v) { return [V.dot(v, this.r0), V.dot(v, this.up0), V.dot(v, this.f0)]; }
+  update(s) {
+    const a = [s.ax, s.ay, s.az];
+    if (!this.ready) {                                                // first few samples: assume still, take gravity as "up"
+      this.initSum = V.add(this.initSum, a); this.lastT = s.t;
+      if (++this.initN >= 6) this.initFromAccel(V.mul(this.initSum, 1 / this.initN));
+      return;
+    }
+    let dt = this.lastT == null ? 0.005 : (s.t - this.lastT) / 1000; this.lastT = s.t; dt = clamp(dt, 0.0005, 0.05);
+    const raw = [s.wx, s.wy, s.wz], wm = V.len(raw), am = V.len(a);
+    if (wm < 0.12 && Math.abs(am - G) < 0.6) {                        // still: learn the gyro bias
+      this.still += dt; this.stillSum = V.add(this.stillSum, raw); this.stillN++;
+      if (this.still > 0.8) { this.bias = V.add(V.mul(this.bias, 0.9), V.mul(V.mul(this.stillSum, 1 / this.stillN), 0.1)); this.still = 0.4; this.stillSum = [0, 0, 0]; this.stillN = 0; }
+    } else { this.still = 0; this.stillSum = [0, 0, 0]; this.stillN = 0; }
+    this.w = V.sub(raw, this.bias);
+    let w = this.w;
+    if (am > 1 && Math.abs(am - G) < this.cfg.gTol) {                 // accelerometer mostly gravity: correct tilt drift
+      const e = V.cross(V.mul(a, 1 / am), Q.rot(Q.conj(this.q), this.up0));
+      w = V.add(w, V.mul(e, this.cfg.kp));
+    }
+    this.q = Q.norm(Q.mul(this.q, Q.fromRate(w, dt)));
+  }
+  pose() {
+    const q = this.q, headD = Q.rot(q, V.mul(this.hDev, this.cfg.L)), nD = Q.rot(q, this.nDev), wD = Q.rot(q, this.w), vD = V.cross(wD, headD);
+    return { head: this.toWorld(headD), n: this.toWorld(nD), v: this.toWorld(vD), speed: V.len(vD) };
+  }
+}
+
+/* ---- helpers shared by stats ---- */
+const dayKey = d => { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+function streaks(days, today) {
+  const keys = Object.keys(days).filter(k => days[k].swings > 0).sort();
+  let longest = 0, run = 0, prev = null;
+  for (const k of keys) {
+    const d = new Date(k + 'T00:00:00');
+    run = prev && Math.round((d - prev) / 864e5) === 1 ? run + 1 : 1;
+    longest = Math.max(longest, run); prev = d;
+  }
+  let cur = 0; const d = new Date((today || dayKey()) + 'T00:00:00');
+  if (!days[dayKey(d)] || !days[dayKey(d)].swings) d.setDate(d.getDate() - 1);
+  while (days[dayKey(d)] && days[dayKey(d)].swings > 0) { cur++; d.setDate(d.getDate() - 1); }
+  return { current: cur, longest };
+}
+/* ==== PURE:END ==== */
+
+/* ================= state, storage, helpers ================= */
+const LS_KEY = 'airpong.v1';
+const defaultState = () => ({
+  settings: { sport: 'tabletennis', goal: 20, mode: 'whip', sens: 1, units: 'kmh', sound: true, voice: true, vibe: true, hand: 'R', source: 'phone', face: -1, move: 'auto' },
+  days: {}, totals: { drills: 0, swings: 0 }, best: {}, saved: [], custom: [], calib: {}
+});
+let S = (() => {
+  const d = defaultState();
+  try {
+    const j = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
+    if (j) { Object.assign(d.settings, j.settings); for (const k of ['days', 'totals', 'best', 'saved', 'custom', 'calib']) if (j[k]) d[k] = j[k]; }
+  } catch (e) {}
+  d.settings.sport = 'tabletennis';
+  return d;
+})();
+let _saveT = 0;
+function save(now) {
+  clearTimeout(_saveT);
+  const go = () => { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) {} };
+  if (now) go(); else _saveT = setTimeout(go, 400);
+}
+const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
+const sport = () => SPORTS[S.settings.sport];
+const bus = { h: {}, on(t, f) { (this.h[t] = this.h[t] || []).push(f); }, emit(t, d) { (this.h[t] || []).forEach(f => f(d)); } };
+let _toastT = 0;
+function toast(msg, ms) {
+  const el = $('#toast'); el.textContent = msg; el.classList.add('on');
+  clearTimeout(_toastT); _toastT = setTimeout(() => el.classList.remove('on'), ms || 2200);
+}
+const unitLabel = () => S.settings.units === 'mph' ? 'mph' : 'km/h';
+const fmtSpeed = ms => String(Math.round(ms * (S.settings.units === 'mph' ? 2.23694 : 3.6)));
+const WORDS = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const numWord = n => n < 20 ? WORDS[n] : n < 100 ? TENS[Math.floor(n / 10)] + (n % 10 ? ' ' + WORDS[n % 10] : '') : String(n);
+const todayRec = () => (S.days[dayKey()] = S.days[dayKey()] || { swings: 0, bySport: {}, strokes: {} });
+const todayCount = () => (S.days[dayKey()] || { swings: 0 }).swings;
+
+function recordSwing(sw) {
+  const d = todayRec(), sp = sw.sport;
+  d.swings++; d.bySport[sp] = (d.bySport[sp] || 0) + 1;
+  if (sw.stroke) d.strokes[sw.stroke] = (d.strokes[sw.stroke] || 0) + 1;
+  S.totals.swings++;
+  const b = S.best[sp] = S.best[sp] || { racket: 0, ball: 0 };
+  if (sw.peakV > b.racket) b.racket = sw.peakV;
+  if (sw.ballV > b.ball) b.ball = sw.ballV;
+  save(); bus.emit('count');
+}
+
+/* ================= sound (all synthesized: no audio files) ================= */
+const Sfx = {
+  ctx: null, noise: null,
+  init() {
+    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext; this.ctx = new AC();
+      const n = this.ctx.sampleRate >> 1, b = this.ctx.createBuffer(1, n, this.ctx.sampleRate), d = b.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+      this.noise = b;
+    } catch (e) {}
+  },
+  _noise(t, dur, type, freq, q, gain) {
+    const c = this.ctx, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = this.noise; f.type = type; f.frequency.value = freq; f.Q.value = q;
+    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    s.connect(f); f.connect(g); g.connect(c.destination); s.start(t, Math.random() * 0.3); s.stop(t + dur + 0.02);
+  },
+  _tone(t, f0, f1, dur, gain, type) {
+    const c = this.ctx, o = c.createOscillator(), g = c.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + 0.02);
+  },
+  /* power 0..1 makes it louder and a touch higher: the "dynamic hit" (a ping-pong "tok") */
+  hit(sp, power) {
+    if (S.settings.sound && this.ctx) {
+      const t = this.ctx.currentTime, p = clamp(power == null ? 0.6 : power, 0, 1), vol = 0.35 + 0.65 * p, j = 0.94 + Math.random() * 0.12;
+      this._tone(t, (1900 + 500 * p) * j, 1250 * j, 0.035, 0.5 * vol, 'triangle');
+      this._noise(t, 0.025, 'bandpass', 3600 * j, 1.2, 0.8 * vol);
+      this._tone(t, 700 * j, 420 * j, 0.05, 0.25 * vol);
+    }
+    if (S.settings.vibe) { try { if (window.AirBridge && AirBridge.vibrate) AirBridge.vibrate(12); else if (navigator.vibrate) navigator.vibrate(12); } catch (e) {} }
+  },
+  whoosh(p) {
+    if (!S.settings.sound || !this.ctx) return;
+    const c = this.ctx, t = c.currentTime, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = this.noise; f.type = 'bandpass'; f.Q.value = 0.8;
+    f.frequency.setValueAtTime(500, t); f.frequency.exponentialRampToValueAtTime(1800, t + 0.12); f.frequency.exponentialRampToValueAtTime(700, t + 0.28);
+    g.gain.setValueAtTime(0.001, t); g.gain.exponentialRampToValueAtTime(0.18 * (0.4 + 0.6 * (p || 0.5)), t + 0.12); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    s.connect(f); f.connect(g); g.connect(c.destination); s.start(t, Math.random() * 0.3); s.stop(t + 0.32);
+  },
+  bounce() { if (S.settings.sound && this.ctx) { const t = this.ctx.currentTime; this._tone(t, 1150, 800, 0.04, 0.22); this._noise(t, 0.02, 'bandpass', 2400, 1, 0.25); } },
+  beep(hi) { if (S.settings.sound && this.ctx) this._tone(this.ctx.currentTime, hi ? 1320 : 880, hi ? 1320 : 880, 0.12, 0.25, 'square'); },
+  say(text) {
+    if (!S.settings.voice) return;
+    if (window.AirBridge && AirBridge.speak) { try { AirBridge.speak(text); } catch (e) {} return; }
+    if (!('speechSynthesis' in window)) return;
+    try { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
+  }
+};
+
+/* ================= motion sensors =================
+   Axis mapping lives here. If your replay looks mirrored, flip a sign in SENSOR_SIGN. */
+const SENSOR_SIGN = [1, 1, 1];
+const Sensors = {
+  mode: 'none', got: 0, _bound: false,
+  setMode(m) {
+    this.mode = m;
+    const c = $('#sensor-chip'); c.className = 'chip' + (m === 'sensor' ? ' ok' : m === 'demo' ? ' demo' : '');
+    c.textContent = m === 'sensor' ? (this.src === 'controller' ? 'controller live' : 'sensors live') : m === 'demo' ? 'demo: drag / Space' : m === 'wait' ? 'waiting…' : 'sensors off';
+    $('#btn-enable').style.display = m === 'sensor' ? 'none' : '';
+  },
+  async enable() {
+    Sfx.init();
+    if (window.AirBridge) {                         // Android app: gyroscope read natively, no browser permission needed
+      this.native = true;
+      window.__airMotion = a => { for (const r of a) Engine.feed({ t: r[0], wx: r[1] * SENSOR_SIGN[0], wy: r[2] * SENSOR_SIGN[1], wz: r[3] * SENSOR_SIGN[2], ax: r[4], ay: r[5], az: r[6] }); this.got++; };
+      let got = 'phone';
+      try {
+        const want = S.settings.source;
+        if (AirBridge.startSource) got = AirBridge.startSource(want);
+        else { if (AirBridge.hasGyro && !AirBridge.hasGyro()) { toast('This phone has no gyroscope. Use the drag pad.', 3500); this.setMode('demo'); return; } AirBridge.start(); }
+        if (want === 'controller' && got !== 'controller') toast('No controller with motion sensors found (needs Android 12+ and a PS4/PS5-style pad). Using the phone.', 5000);
+      } catch (e) {}
+      this.src = got; this.setMode('sensor'); return;
+    }
+    if (S.settings.source === 'controller') toast('Controller motion needs the Android app. Using this device.', 4000);
+    try {
+      if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+        const r = await DeviceMotionEvent.requestPermission();
+        if (r !== 'granted') { toast('Motion access denied. Allow it in the browser site settings, or use the Android app.', 4500); this.setMode('demo'); return; }
+      }
+    } catch (e) {}
+    if (!this._bound) { window.addEventListener('devicemotion', e => this.onMotion(e)); this._bound = true; }
+    this.got = 0; this.setMode('wait');
+    setTimeout(() => { if (!this.got) { this.setMode('demo'); toast('No motion data. Browsers only expose motion sensors on HTTPS pages, and Chrome must allow Motion sensors for the site. The Android app avoids this. Use the drag pad meanwhile.', 6000); } }, 1500);
+  },
+  onMotion(e) {
+    const rr = e.rotationRate;
+    if (!rr || rr.alpha == null || rr.beta == null || rr.gamma == null) return;
+    this.got++; if (this.mode !== 'sensor') this.setMode('sensor');
+    const a = e.accelerationIncludingGravity || {};
+    // W3C: beta = about x, gamma = about y (handle), alpha = about z; degrees per second
+    Engine.feed({ t: performance.now(), wx: rr.beta * DEG * SENSOR_SIGN[0], wy: rr.gamma * DEG * SENSOR_SIGN[1], wz: rr.alpha * DEG * SENSOR_SIGN[2],
+                  ax: a.x || 0, ay: a.y || 0, az: a.z == null ? 9.81 : a.z });
+  },
+  restart() { try { if (window.AirBridge && AirBridge.stop) AirBridge.stop(); } catch (e) {} if (window.AirBridge) this.enable(); },
+  rest() { return { t: performance.now(), wx: 0, wy: 0, wz: 0, ax: 0, ay: 9.81, az: 0 }; },
+  /* canned swing: Space bar, tests, and demo mode. peak in rad/s about the x axis */
+  simulate(peak, ms) {
+    Sfx.init();
+    peak = peak || 22 + Math.random() * 10; ms = ms || 230;
+    const n = Math.round(ms / 16); let i = 0;
+    const step = () => {
+      const s = this.rest(); s.wx = peak * Math.pow(Math.sin(Math.PI * Math.min(1, i / n)), 2); Engine.feed(s);
+      if (++i <= n + 14) setTimeout(step, 16);
+    };
+    step();
+  },
+  /* pointer flick -> fake gyro. 140 px/s of finger speed = 1 rad/s */
+  attachFlick(el, onState) {
+    let last = null, active = false, tail = 0, iv = 0;
+    const loop = () => {
+      const now = performance.now();
+      if ((!last || now - last.t > 40) && (active || now < tail)) Engine.feed(this.rest());
+      if (!active && now >= tail) { clearInterval(iv); iv = 0; }
+    };
+    el.addEventListener('pointerdown', e => {
+      Sfx.init(); last = { x: e.clientX, y: e.clientY, t: performance.now() }; active = true;
+      try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      if (!iv) iv = setInterval(loop, 16);
+      el.classList.add('live'); if (onState) onState(true);
+    });
+    el.addEventListener('pointermove', e => {
+      if (!active) return;
+      const now = performance.now(), dx = e.clientX - last.x, dy = e.clientY - last.y, dt = Math.max(1, now - last.t);
+      const w = Math.hypot(dx, dy) / dt * 1000 / 140, ang = Math.atan2(dy, dx), s = this.rest();
+      s.t = now; s.wx = w * Math.cos(ang); s.wz = w * Math.sin(ang); Engine.feed(s); last = { x: e.clientX, y: e.clientY, t: now };
+    });
+    const up = () => { active = false; last = null; tail = performance.now() + 450; el.classList.remove('live'); if (onState) onState(false); };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  }
+};
+
+/* ================= engine: sensor samples -> swing events ================= */
+const POWER_A0 = 60, POWER_A1 = 220;              // swing acceleration -> loudness of the instant 'hit' sound in the trainer
+const Engine = {
+  det: null, tracker: null, last: null, modeOverride: null, live: { v: 0, t: 0 }, pose: null, liveSpin: null, poses: [], cal: null, pending: null, lastA: [0, 9.81, 0],
+  handle() { const c = S.calib[S.settings.source]; return c && c.h ? c.h : [0, 1, 0]; },
+  cfg() {
+    const sp = sport(), st = S.settings, k = clamp(st.sens, 0.5, 1.5), mode = this.modeOverride || st.mode;
+    const startV = Math.max(2, sp.startV / k);
+    return { L: sp.L, h: this.handle(), startV, endV: startV * 0.7, minPeakV: startV + 1, hitV: mode === 'whip' ? sp.hitV / k : startV + 1.4 };
+  },
+  rebuild() {
+    this.det = new SwingDetector(this.cfg());
+    if (!this.tracker) this.tracker = new Tracker({});
+    this.tracker.setConfig({ L: sport().L, h: this.handle(), face: S.settings.face });
+  },
+  feed(s) {
+    const T = this.tracker; T.update(s); this.lastA = [s.ax, s.ay, s.az];
+    if (T.ready) {
+      const p = T.pose(); this.pose = p; this.liveSpin = computeSpin(p.v, p.n);
+      const ring = this.poses; ring.push({ t: s.t, h: p.head, n: p.n, v: p.v, sp: p.speed });
+      while (ring.length && s.t - ring[0].t > 3200) ring.shift();
+    }
+    if (typeof Walk !== 'undefined' && (S.settings.move || 'auto') === 'walk') Walk.push(s, this.pose);
+    if (this.cal) this.calStep(s);
+    for (const e of this.det.feed(s)) {
+      if (e.type === 'hit') { e.power = clamp((e.accel - POWER_A0) / (POWER_A1 - POWER_A0), 0, 1.25); bus.emit('hit', e); }
+      else if (e.type === 'contact') {                  // peak paddle speed: the live pose decides the spin
+        const pz = this.poseAt(e.t);
+        e.spin = pz ? computeSpin(pz.v, pz.n) : computeSpin(null, null);
+        e.power = clamp(e.peakV / POWER_VREF, 0, 1.3);
+        this.pending = e; bus.emit('contact', e);
+      }
+      else if (e.type === 'start') bus.emit('start', e);
+      else if (e.type === 'end') this.onEnd(e.swing);
+    }
+    this.live.v = this.det.vf; this.live.t = s.t;
+  },
+  poseAt(t) {
+    let best = null, bd = 1e9; for (const p of this.poses) { const d = Math.abs(p.t - t); if (d < bd) { bd = d; best = p; } }
+    return best && bd < 60 ? best : null;
+  },
+  onEnd(sw) {
+    sw.sport = S.settings.sport; sw.ballV = ballSpeedFrom(sw.peakV, sw.sport);
+    const pts = this.poses.filter(p => p.t >= sw.startT - 120 && p.t <= sw.endT + 40), vis = 1.6;
+    sw.path = pts.length > 4 ? pts.map(p => { const w = V.norm(V.cross(p.n, p.h)); return { t: p.t, p: { x: p.h[0] * vis, y: p.h[1] * vis, z: p.h[2] * vis }, n: { x: p.n[0], y: p.n[1], z: p.n[2] }, w: { x: w[0], y: w[1], z: w[2] }, v: p.sp }; })
+                              : reconstructPath(sw.samples, sport().L);
+    sw.spin = this.pending && this.pending.t >= sw.startT - 50 ? this.pending.spin : null; this.pending = null;
+    const path = sw.path; let pi = 0; for (let i = 1; i < path.length; i++) if (path[i].v > path[pi].v) pi = i;
+    const a = path[Math.max(0, pi - 2)].p, b = path[Math.min(path.length - 1, pi + 2)].p, R = Math.hypot(path[pi].p.x, path[pi].p.y, path[pi].p.z) || 1;
+    const dx = b.x - a.x, across = S.settings.hand === 'L' ? dx : -dx, vmax = sport().maxV;
+    const smashy = path[pi].p.y > 0.48 * R && (b.y - a.y) < -0.1 * R;     // high contact AND head travelling downward
+    sw.stroke = sw.spin ? strokeFromSpin(sw.spin, sw.peakV, vmax, across, smashy) : classifyStroke(path, sw.peakV, sw.dur, S.settings.hand, vmax);
+    delete sw.samples; this.last = sw;
+    if (sw.hit) recordSwing(sw);
+    bus.emit('swing', sw);
+  },
+  /* Calibrate: hold the paddle in your ready pose (head up) and keep still ~2 s. The handle direction is taken from gravity,
+     so this works for a phone or any controller, held any way you like. */
+  calibrate() { this.cal = { t0: null, sum: [0, 0, 0], n: 0, start: performance.now() }; bus.emit('cal', 'run'); toast('Calibrating: hold the paddle in your ready pose, head up, and keep still for 2 seconds', 4000); },
+  calStep(s) {
+    const c = this.cal, a = [s.ax, s.ay, s.az], am = V.len(a), wm = Math.hypot(s.wx, s.wy, s.wz);
+    if (performance.now() - c.start > 20000) { this.cal = null; bus.emit('cal', 'fail'); toast('Calibration timed out. Try again and hold still.'); return; }
+    if (wm > 0.25 || Math.abs(am - G) > 1.0) { c.t0 = null; c.sum = [0, 0, 0]; c.n = 0; return; }
+    if (c.t0 == null) c.t0 = s.t;
+    c.sum = V.add(c.sum, a); c.n++;
+    if (s.t - c.t0 >= 1800 && c.n > 8) {
+      const h = V.norm(c.sum); this.cal = null;
+      S.calib[S.settings.source] = { h: h.map(x => Math.round(x * 1000) / 1000) }; save(true);
+      this.rebuild(); this.tracker.initFromAccel(V.mul(h, G)); this.poses.length = 0;
+      bus.emit('cal', 'ok'); toast('Calibrated');
+    }
+  },
+  resetView() { this.tracker.initFromAccel(this.lastA); this.poses.length = 0; toast('Tracking re-zeroed to your current pose'); }
+};
+
+/* ================= navigation ================= */
+const Screens = {};
+const App = {
+  screen: 'home',
+  go(name) {
+    const prev = Screens[this.screen]; if (prev && prev.leave) prev.leave();
+    this.screen = name;
+    $$('.screen').forEach(el => el.classList.toggle('active', el.id === 's-' + name));
+    $$('#nav button').forEach(b => b.classList.toggle('on', b.dataset.go === name));
+    Engine.modeOverride = name === 'sim' ? 'rally' : null; Engine.rebuild();
+    const s = Screens[name]; if (s && s.enter) s.enter();
+    Sfx.init();
+  }
+};
+/* every screen that makes ball sounds from the trainer-style hit event */
+bus.on('hit', e => { if (App.screen === 'train' || App.screen === 'drills') Sfx.hit(S.settings.sport, e.power); });
+
+/* ================= HOME + settings ================= */
+Screens.home = {
+  enter() { this.refresh(); },
+  refresh() {
+    const st = S.settings, n = todayCount();
+    $$('#sport-seg button').forEach(b => b.classList.toggle('on', b.dataset.sport === st.sport));
+    $$('#goal-seg button').forEach(b => b.classList.toggle('on', +b.dataset.goal === st.goal));
+    $('#goal-custom').value = [10, 20, 30, 40].includes(st.goal) ? '' : st.goal;
+    $('#ring-n').textContent = n; $('#ring-g').textContent = '/ ' + st.goal + ' today';
+    $('#ring-fill').style.strokeDashoffset = 326.7 * (1 - clamp(n / st.goal, 0, 1));
+    const s = streaks(S.days);
+    $('#streak-line').textContent = s.current ? s.current + '-day streak · longest ' + s.longest : 'Swing today to start a streak';
+    ['t-sport', 'd-sport', 'rp-sport', 'st-sport'].forEach(id => $('#' + id).textContent = sport().name);
+    $('#set-source').value = st.source; $('#set-face').value = String(st.face); $('#cal-state').textContent = S.calib[st.source] ? 'calibrated' : 'default: top of the device = paddle head';
+    $('#live-src').textContent = st.source === 'controller' ? 'controller' : 'phone';
+    $('#set-units').value = st.units; $('#set-hand').value = st.hand;
+    $('#set-sound').checked = st.sound; $('#set-voice').checked = st.voice; $('#set-vibe').checked = st.vibe;
+  }
+};
+bus.on('count', () => { if (App.screen === 'home') Screens.home.refresh(); });
+
+/* ================= TRAINER ================= */
+const MODE_HELP = {
+  whip: 'Training-stick feel: the ping only plays once the paddle head is really moving. Loose wrist, let it whip.',
+  rally: 'Every deliberate swing makes the ping and counts. Groove your strokes at any pace.'
+};
+Screens.train = {
+  disp: 0, peak: 0, peakT: 0, flash: 0, log: [],
+  enter() { this.refresh(); },
+  refresh() {
+    const st = S.settings;
+    $$('#mode-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === st.mode));
+    $('#mode-help').textContent = MODE_HELP[st.mode];
+    $('#t-count').textContent = todayCount() + ' today';
+    $('#sens-v').textContent = st.sens.toFixed(2) + '×'; $('#sens').value = Math.round(st.sens * 100);
+    $('#t-sport').textContent = sport().name;
+  },
+  frame() {
+    const c = $('#gauge'), x = c.getContext('2d'), W = c.width, H = c.height, now = performance.now();
+    x.clearRect(0, 0, W, H);
+    const vmax = sport().maxV, live = Engine.live.v, hitV = Engine.det.cfg.hitV;
+    this.disp += (live - this.disp) * 0.35;
+    if (live > this.peak) { this.peak = live; this.peakT = now; } else if (now - this.peakT > 1200) this.peak *= 0.96;
+    const cx = W / 2, cy = H - 36, R = 200, f = clamp(this.disp / vmax, 0, 1);
+    x.lineCap = 'round'; x.lineWidth = 30;
+    x.strokeStyle = '#1f2d4e'; x.beginPath(); x.arc(cx, cy, R, Math.PI, 2 * Math.PI); x.stroke();
+    if (f > 0.004) { x.strokeStyle = speedColor(this.disp, vmax); x.beginPath(); x.arc(cx, cy, R, Math.PI, Math.PI + Math.PI * f); x.stroke(); }
+    const mark = (v, col, len, w) => { const a = Math.PI + Math.PI * clamp(v / vmax, 0, 1); x.strokeStyle = col; x.lineWidth = w;
+      x.beginPath(); x.moveTo(cx + Math.cos(a) * (R - len), cy + Math.sin(a) * (R - len)); x.lineTo(cx + Math.cos(a) * (R + len), cy + Math.sin(a) * (R + len)); x.stroke(); };
+    mark(hitV, '#c6f432', 24, 4);                // threshold for the ball sound
+    if (this.peak > 1) mark(this.peak, '#ffffff', 20, 3);
+    if (this.flash > 0) { x.strokeStyle = 'rgba(198,244,50,' + this.flash + ')'; x.lineWidth = 8; x.beginPath(); x.arc(cx, cy, R + 34, Math.PI, 2 * Math.PI); x.stroke(); this.flash -= 0.05; }
+    x.fillStyle = '#e8eefc'; x.textAlign = 'center'; x.font = '800 92px system-ui'; x.fillText(fmtSpeed(this.disp), cx, cy - 36);
+    x.fillStyle = '#8fa0c2'; x.font = '600 26px system-ui'; x.fillText(unitLabel() + ' paddle head', cx, cy + 6);
+    this.drawLive();
+  }
+};
+Screens.train.drawLive = function () {
+  const c = $('#live'), x = c.getContext('2d'), W = c.width, H = c.height, sc = W / 600; x.clearRect(0, 0, W, H);
+  const cam = { yaw: 0.55, pitch: 0.32, dist: 1.75, tx: 0, ty: 0.18, tz: 0.1 }, P = Engine.pose, pr = p => project3(p, cam, W, H);
+  x.strokeStyle = '#1f2d4e'; x.lineWidth = sc;
+  const ln = (a, b, col, lw) => { const p = pr(a), q = pr(b); x.strokeStyle = col; x.lineWidth = lw; x.beginPath(); x.moveTo(p[0], p[1]); x.lineTo(q[0], q[1]); x.stroke(); };
+  for (let i = -3; i <= 3; i++) { ln([i * 0.25, -0.5, -0.75], [i * 0.25, -0.5, 0.75], '#1a2745', sc); ln([-0.75, -0.5, i * 0.25], [0.75, -0.5, i * 0.25], '#1a2745', sc); }
+  ln([0, -0.5, 0], [0, 0, 0], '#8fa0c2', 3 * sc);
+  const arrow = (a, b, col) => { const p = pr(a), q = pr(b), ang = Math.atan2(q[1] - p[1], q[0] - p[0]); x.strokeStyle = col; x.fillStyle = col; x.lineWidth = 2.5 * sc;
+    x.beginPath(); x.moveTo(p[0], p[1]); x.lineTo(q[0], q[1]); x.stroke(); x.beginPath(); x.moveTo(q[0], q[1]); x.lineTo(q[0] - 9 * sc * Math.cos(ang - 0.4), q[1] - 9 * sc * Math.sin(ang - 0.4)); x.lineTo(q[0] - 9 * sc * Math.cos(ang + 0.4), q[1] - 9 * sc * Math.sin(ang + 0.4)); x.fill(); };
+  const fw = pr([0, -0.5, 0.5]), f0 = pr([0, -0.5, 0]); x.fillStyle = '#4a5b84'; x.font = (12 * sc) + 'px system-ui'; x.textAlign = 'center'; x.fillText('table ▸', fw[0] + 4 * sc, fw[1] + 14 * sc);
+  if (!P) { x.fillStyle = '#8fa0c2'; x.font = (16 * sc) + 'px system-ui'; x.fillText('Waiting for motion…', W / 2, H / 2); return; }
+  const hd = P.head, n = P.n, vmax = sport().maxV, ring = Engine.poses, t1 = ring.length ? ring[ring.length - 1].t : 0;
+  for (let i = Math.max(1, ring.length - 160); i < ring.length; i++) {            // fading speed-colored trail of the last ~0.5 s
+    const age = t1 - ring[i].t; if (age > 500) continue;
+    ln(ring[i - 1].h, ring[i].h, speedColor(ring[i].sp, vmax).replace(')', ' / ' + (1 - age / 500).toFixed(2) + ')'), (2 + 5 * clamp(ring[i].sp / vmax, 0, 1)) * sc);
+  }
+  ln([0, 0, 0], V.mul(hd, 0.45), '#c89b6a', 6 * sc);                              // handle
+  const u = V.norm(hd), side = V.norm(V.cross(n, hd));
+  x.beginPath(); for (let i = 0; i <= 24; i++) { const a = i / 24 * 6.2832, q = pr(V.add(hd, V.add(V.mul(u, 0.1 * Math.cos(a)), V.mul(side, 0.085 * Math.sin(a))))); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }
+  x.fillStyle = 'rgba(230,57,70,.85)'; x.fill(); x.strokeStyle = '#7a1c24'; x.lineWidth = 2 * sc; x.stroke();
+  arrow(hd, V.add(hd, V.mul(n, 0.2)), '#4cc9f0');                                // face normal
+  if (P.speed > 1.5) arrow(hd, V.add(hd, V.mul(P.v, 0.02)), '#ff9f1c');           // paddle velocity
+  const sp = Engine.liveSpin;
+  if (P.speed > 1.5 && sp.rpm > 200) arrow(hd, V.add(hd, V.mul(V.norm(sp.w), 0.2)), '#ff4fd8');   // spin axis if you hit now
+  x.textAlign = 'left'; x.fillStyle = '#e8eefc'; x.font = '700 ' + (15 * sc) + 'px system-ui';
+  const el = Math.asin(clamp(n[1], -1, 1)) / DEG;
+  x.fillText('Face ' + (Math.abs(el) < 4 ? 'vertical' : el < 0 ? 'closed ' + Math.round(-el) + '°' : 'open ' + Math.round(el) + '°'), 12 * sc, 22 * sc);
+  x.fillStyle = '#ff4fd8'; x.fillText(P.speed > 1.5 && sp.rpm > 200 ? 'If you hit now: ' + sp.label + ' ' + Math.round(sp.rpm / 10) * 10 + ' rpm' : 'If you hit now: –', 12 * sc, 44 * sc);
+  x.fillStyle = '#4a5b84'; x.font = (11 * sc) + 'px system-ui'; x.fillText('cyan = face normal · orange = paddle velocity · pink = spin axis', 12 * sc, H - 10 * sc);
+};
+bus.on('hit', () => { if (App.screen === 'train') Screens.train.flash = 1; });
+bus.on('swing', sw => {
+  if (App.screen !== 'train') return;
+  const T = Screens.train;
+  $('#t-spin').textContent = sw.spin ? sw.spin.label + ' · ' + Math.round(sw.spin.rpm / 10) * 10 + ' rpm' : '–';
+  $('#t-last').textContent = fmtSpeed(sw.peakV) + (sw.sat ? '+' : '') + ' ' + unitLabel();
+  $('#t-ball').textContent = (sw.sat ? '≥' : '') + fmtSpeed(sw.ballV) + ' ' + unitLabel();
+  $('#t-count').textContent = todayCount() + ' today';
+  const tm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  T.log.unshift(tm + '  ' + sw.stroke + ' ' + fmtSpeed(sw.peakV) + ' ' + unitLabel() + (sw.spin && sw.hit ? ' · ' + sw.spin.label + ' ' + Math.round(sw.spin.rpm / 10) * 10 : '') + (sw.hit ? '' : ' (too slow for the ping)'));
+  T.log.length = Math.min(T.log.length, 6);
+  $('#t-log').innerHTML = T.log.map(l => '<div>' + l.replace(/ /g, '&nbsp;') + '</div>').join('');
+});
+
+/* ================= DRILLS ================= */
+const DRILLS = [
+  { id: 'warm', name: 'Warm-up', desc: 'Loosen up with easy drives', steps: [{ label: 'Forehands', n: 10, rest: 5 }, { label: 'Backhands', n: 10, rest: 5 }, { label: 'Pushes', n: 8, rest: 0 }] },
+  { id: 'ladder', name: 'Drive ladder', desc: 'Climb 5, 10, 15 on each wing', steps: [{ label: 'Forehands', n: 5, rest: 5 }, { label: 'Backhands', n: 5, rest: 5 }, { label: 'Forehands', n: 10, rest: 8 }, { label: 'Backhands', n: 10, rest: 8 }, { label: 'Forehands', n: 15, rest: 10 }, { label: 'Backhands', n: 15, rest: 0 }] },
+  { id: 'serve', name: 'Serve practice', desc: 'Three sets of serves', steps: [{ label: 'Serves', n: 10, rest: 12 }, { label: 'Serves', n: 10, rest: 12 }, { label: 'Serves', n: 10, rest: 0 }] },
+  { id: 'loop', name: 'Loop drive', desc: 'Brush up and forward for topspin', steps: [{ label: 'Forehand loops', n: 15, rest: 10 }, { label: 'Backhand loops', n: 15, rest: 10 }, { label: 'Forehand loops', n: 20, rest: 0 }] },
+  { id: 'cardio', name: 'Footwork cardio', desc: 'Fast alternating strokes, short rests', steps: [{ label: 'Forehands', n: 20, rest: 10 }, { label: 'Backhands', n: 20, rest: 10 }, { label: 'Smashes', n: 10, rest: 10 }, { label: 'Forehands', n: 20, rest: 0 }] }
+];
+const Drills = {
+  run: null, timer: 0, bd: [],
+  all() { return DRILLS.concat(S.custom); },
+  render() {
+    const total = d => d.steps.reduce((a, s) => a + s.n, 0), secs = d => d.steps.reduce((a, s) => a + s.n * 3 + s.rest, 0);
+    $('#drill-list').innerHTML = this.all().map(d => '<div class="drill"><div class="grow"><b>' + d.name + '</b><span class="muted small">' + d.desc + ' · ' + total(d) + ' swings · ~' + Math.max(1, Math.round(secs(d) / 60)) + ' min</span></div>' +
+      (d.custom ? '<button class="btn sm danger" data-del="' + d.id + '">Delete</button>' : '') + '<button class="btn sm primary" data-start="' + d.id + '">Start</button></div>').join('');
+  },
+  renderBuilder() {
+    $('#bd-steps').innerHTML = this.bd.length ? this.bd.map((s, i) => (i + 1) + '. ' + s.label + ' × ' + s.n + ', rest ' + s.rest + 's').join('<br>') : '<span class="muted">No steps yet.</span>';
+  },
+  enter() { this.render(); this.renderBuilder(); },
+  leave() { if (this.run) this.stop(true); },
+  start(d) {
+    Sfx.init();
+    this.run = { d, i: 0, c: 0, phase: 'go', paused: false, left: 0, done: 0, total: d.steps.reduce((a, s) => a + s.n, 0) };
+    $('#runner').classList.add('on');
+    this.beginStep(true);
+    clearInterval(this.timer); this.timer = setInterval(() => this.tick(), 1000);
+  },
+  beginStep(first) {
+    const r = this.run, s = r.d.steps[r.i]; r.c = 0; r.phase = 'go';
+    Sfx.say((first ? r.d.name + '. ' : '') + s.label + '. ' + numWord(s.n) + '. Go.');
+    this.ui();
+  },
+  ui() {
+    const r = this.run; if (!r) return; const s = r.d.steps[r.i];
+    $('#rn-sub').textContent = r.d.name + ' · step ' + (r.i + 1) + ' of ' + r.d.steps.length;
+    $('#rn-step').textContent = r.phase === 'rest' ? 'Rest' : s.label + ' · ' + s.n;
+    $('#rn-count').textContent = r.phase === 'rest' ? r.left : r.c;
+    $('#rn-bar').style.width = (100 * r.done / r.total) + '%';
+    $('#rn-pause').textContent = r.paused ? 'Resume' : 'Pause';
+  },
+  onSwing(sw) {
+    const r = this.run; if (!r || r.paused || r.phase !== 'go' || !sw.hit) return;
+    r.c++; r.done++;
+    const s = r.d.steps[r.i];
+    if (r.c < s.n && (s.n - r.c) <= 3) Sfx.say(String(s.n - r.c));
+    if (r.c >= s.n) this.endStep(); else this.ui();
+  },
+  endStep() {
+    const r = this.run, s = r.d.steps[r.i];
+    if (r.i >= r.d.steps.length - 1) return this.finish();
+    if (s.rest > 0) { r.phase = 'rest'; r.left = s.rest; Sfx.say('Rest.'); this.ui(); }
+    else { r.i++; this.beginStep(); }
+  },
+  tick() {
+    const r = this.run; if (!r || r.paused || r.phase !== 'rest') return;
+    r.left--; if (r.left > 0 && r.left <= 3) Sfx.beep();
+    if (r.left <= 0) { Sfx.beep(true); r.i++; this.beginStep(); } else this.ui();
+  },
+  finish() {
+    const r = this.run; r.phase = 'done'; S.totals.drills++; save();
+    Sfx.say('Drill complete. Nice work.');
+    $('#rn-step').textContent = 'Done!'; $('#rn-count').textContent = r.done; $('#rn-sub').textContent = r.d.name + ' complete'; $('#rn-bar').style.width = '100%';
+    setTimeout(() => { if (this.run === r) this.stop(true); }, 2600);
+  },
+  stop(silent) {
+    clearInterval(this.timer); this.run = null; $('#runner').classList.remove('on');
+    if ('speechSynthesis' in window) try { speechSynthesis.cancel(); } catch (e) {}
+    if (!silent) toast('Drill stopped');
+  }
+};
+Screens.drills = Drills;
+bus.on('swing', sw => Drills.onSwing(sw));
+
+/* ================= STATS ================= */
+Screens.stats = {
+  enter() {
+    const st = streaks(S.days), days = Object.keys(S.days).filter(k => S.days[k].swings > 0).length;
+    $('#st-grid').innerHTML = [['Today', todayCount()], ['Total swings', S.totals.swings], ['Days practiced', days], ['Current streak', st.current + ' d'], ['Longest streak', st.longest + ' d'], ['Drills completed', S.totals.drills]]
+      .map(r => '<span>' + r[0] + '</span><b>' + r[1] + '</b>').join('');
+    this.bars();
+    const mix = {}; Object.values(S.days).forEach(d => Object.entries(d.strokes || {}).forEach(([k, v]) => mix[k] = (mix[k] || 0) + v));
+    const mx = Math.max(1, ...Object.values(mix));
+    $('#st-mix').innerHTML = Object.keys(mix).length ? Object.entries(mix).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+      '<div class="row small" style="margin:6px 0"><span style="width:84px">' + k + '</span><div class="bar grow"><i style="width:' + (100 * v / mx) + '%"></i></div><span style="width:32px;text-align:right">' + v + '</span></div>').join('')
+      : '<span class="muted small">Swing a few times to see your stroke mix. Strokes are a rough guess from the motion.</span>';
+    $('#st-best').innerHTML = '<div class="kv">' + Object.keys(SPORTS).map(k => { const b = S.best[k];
+      return '<span>' + SPORTS[k].name + '</span><b>' + (b ? fmtSpeed(b.racket) + ' / ' + fmtSpeed(b.ball) + ' ' + unitLabel() : '–') + '</b>'; }).join('') + '</div><div class="muted small" style="margin-top:6px">paddle head / estimated ball speed</div>';
+  },
+  bars() {
+    const c = $('#st-bars'), x = c.getContext('2d'), W = c.width, H = c.height; x.clearRect(0, 0, W, H);
+    const vals = [], labs = [], d = new Date(); d.setDate(d.getDate() - 13);
+    for (let i = 0; i < 14; i++) { vals.push((S.days[dayKey(d)] || { swings: 0 }).swings); labs.push(d.getDate()); d.setDate(d.getDate() + 1); }
+    const top = Math.max(S.settings.goal, ...vals, 5) * 1.1, bw = (W - 20) / 14, base = H - 36;
+    x.strokeStyle = '#26345a'; x.setLineDash([6, 6]); x.lineWidth = 2; const gy = base - (S.settings.goal / top) * (base - 20);
+    x.beginPath(); x.moveTo(0, gy); x.lineTo(W, gy); x.stroke(); x.setLineDash([]);
+    vals.forEach((v, i) => {
+      const h = (v / top) * (base - 20), bx = 10 + i * bw;
+      x.fillStyle = v >= S.settings.goal ? '#c6f432' : '#4cc9f0'; x.beginPath(); x.roundRect(bx + 4, base - h, bw - 8, Math.max(h, v ? 3 : 0), 6); x.fill();
+      x.fillStyle = '#8fa0c2'; x.font = '600 20px system-ui'; x.textAlign = 'center'; x.fillText(labs[i], bx + bw / 2, H - 10);
+      if (v) { x.fillStyle = '#e8eefc'; x.fillText(v, bx + bw / 2, base - h - 6); }
+    });
+  }
+};
+
+/* ================= UI wiring ================= */
+function bindUI() {
+  const st = S.settings;
+  $$('[data-go]').forEach(b => b.addEventListener('click', () => App.go(b.dataset.go)));
+  $('#btn-enable').addEventListener('click', () => Sensors.enable());
+  $$('#sport-seg button').forEach(b => b.addEventListener('click', () => { st.sport = b.dataset.sport; save(); Engine.rebuild(); Screens.home.refresh(); Screens.train.peak = 0; }));
+  $$('#goal-seg button').forEach(b => b.addEventListener('click', () => { st.goal = +b.dataset.goal; save(); Screens.home.refresh(); }));
+  $('#goal-custom').addEventListener('change', e => { const v = clamp(Math.round(+e.target.value) || 20, 1, 999); st.goal = v; save(); Screens.home.refresh(); });
+  $('#set-units').addEventListener('change', e => { st.units = e.target.value; save(); });
+  $('#set-hand').addEventListener('change', e => { st.hand = e.target.value; save(); });
+  $('#set-sound').addEventListener('change', e => { st.sound = e.target.checked; save(); });
+  $('#set-voice').addEventListener('change', e => { st.voice = e.target.checked; save(); });
+  $('#set-vibe').addEventListener('change', e => { st.vibe = e.target.checked; save(); });
+  $('#btn-reset').addEventListener('click', () => { if (confirm('Erase all swings, stats, saved shots and custom drills on this device?')) { try { localStorage.removeItem(LS_KEY); } catch (e) {} location.reload(); } });
+  $$('#mode-seg button').forEach(b => b.addEventListener('click', () => { st.mode = b.dataset.mode; save(); Engine.rebuild(); Screens.train.refresh(); }));
+  $('#sens').addEventListener('input', e => { st.sens = +e.target.value / 100; save(); Engine.rebuild(); Screens.train.refresh(); });
+  Sensors.attachFlick($('#pad'));
+  $('#drill-list').addEventListener('click', e => {
+    const s = e.target.closest('[data-start]'), d = e.target.closest('[data-del]');
+    if (s) Drills.start(Drills.all().find(x => x.id === s.dataset.start));
+    if (d) { S.custom = S.custom.filter(x => x.id !== d.dataset.del); save(); Drills.render(); }
+  });
+  $('#rn-stop').addEventListener('click', () => Drills.stop());
+  $('#rn-pause').addEventListener('click', () => { if (Drills.run) { Drills.run.paused = !Drills.run.paused; Drills.ui(); } });
+  $('#bd-add').addEventListener('click', () => {
+    const label = $('#bd-stroke').value.trim() || 'Swings', n = clamp(Math.round(+$('#bd-reps').value) || 10, 1, 200), rest = clamp(Math.round(+$('#bd-rest').value) || 0, 0, 120);
+    Drills.bd.push({ label, n, rest }); Drills.renderBuilder();
+  });
+  $('#bd-save').addEventListener('click', () => {
+    if (!Drills.bd.length) return toast('Add at least one step first');
+    const steps = Drills.bd.map((s, i, a) => i === a.length - 1 ? Object.assign({}, s, { rest: 0 }) : s);
+    S.custom.push({ id: 'c' + Date.now(), name: $('#bd-name').value.trim() || 'Custom drill', desc: 'Custom', custom: true, steps });
+    Drills.bd = []; $('#bd-name').value = ''; save(); Drills.render(); Drills.renderBuilder(); toast('Drill saved');
+  });
+  const calUI = r => { const lbl = r === 'run' ? 'Hold still…' : 'Calibrate'; $('#cal-btn').textContent = lbl; $('#set-cal').textContent = r === 'run' ? 'Hold still…' : 'Calibrate ready pose'; Screens.home.refresh(); };
+  bus.on('cal', calUI);
+  $('#cal-btn').addEventListener('click', () => Engine.calibrate()); $('#set-cal').addEventListener('click', () => Engine.calibrate());
+  $('#view-btn').addEventListener('click', () => Engine.resetView());
+  $('#set-source').addEventListener('change', e => { st.source = e.target.value; save(true); Engine.rebuild(); Engine.poses.length = 0; Sensors.restart(); Screens.home.refresh(); });
+  $('#set-face').addEventListener('change', e => { st.face = +e.target.value; save(true); Engine.rebuild(); });
+  document.addEventListener('keydown', e => {
+    if (e.code !== 'Space' || /INPUT|SELECT|TEXTAREA|BUTTON/.test(e.target.tagName)) return;
+    e.preventDefault(); if (!e.repeat) Sensors.simulate();
+  });
+}
+
+/* ================= REPLAY (orbitable 3D view of the swing path) ================= */
+function project3(p, cam, W, H) {
+  // yaw about y, pitch about x, then perspective
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  let x = p[0] - cam.tx, y = p[1] - cam.ty, z = p[2] - cam.tz;
+  const x1 = x * cy - z * sy, z1 = x * sy + z * cy;
+  const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp + cam.dist;
+  const f = Math.min(W, H) * 0.95, k = f / Math.max(0.1, z2);
+  return [W / 2 + x1 * k, H / 2 - y2 * k, z2];
+}
+const Replay = {
+  cur: null, cam: { yaw: -0.7, pitch: 0.35, dist: 4.2, tx: 0, ty: 0.1, tz: 0.5 }, t: 0, playing: true, drag: null, pts: new Map(), pinch0: 0,
+  fromSwing(sw) {
+    const path = compactPath(sw.path);
+    let pi = 0; path.forEach((q, i) => { if (q.v > path[pi].v) pi = i; });
+    return { id: 's' + Date.now(), when: Date.now(), name: sw.stroke + ' · ' + fmtSpeed(sw.peakV) + ' ' + unitLabel(), star: false,
+             spin: sw.spin ? { w: sw.spin.w.map(x => Math.round(x * 10) / 10), rpm: Math.round(sw.spin.rpm), label: sw.spin.label, n: sw.spin.n.map(x => Math.round(x * 1000) / 1000) } : null,
+             sport: sw.sport, stroke: sw.stroke, peakV: sw.peakV, ballV: sw.ballV, sat: !!sw.sat, dur: sw.dur, pi, path };
+  },
+  show(shot) { this.cur = shot; this.t = 0; this.playing = true; this.info(); $('#rp-play').textContent = 'Pause'; },
+  info() {
+    const s = this.cur, el = $('#rp-info');
+    if (!s) { el.innerHTML = '<span class="muted small">No shot yet. Swing in Trainer or Simulator, then come back. Or load one below.</span>'; return; }
+    el.innerHTML = ['<span class="chip">' + s.stroke + '</span>', '<span class="chip">Paddle ' + fmtSpeed(s.peakV) + (s.sat ? '+' : '') + ' ' + unitLabel() + '</span>',
+      '<span class="chip">Ball ' + (s.sat ? '≥' : '') + fmtSpeed(s.ballV) + ' ' + unitLabel() + '</span>', '<span class="chip">' + Math.round(s.dur) + ' ms</span>'].concat(s.spin ? ['<span class="chip" style="color:#ff4fd8">' + s.spin.label + ' · ' + s.spin.rpm + ' rpm</span>'] : []).join('');
+  },
+  enter() {
+    const c = $('#rp-canvas'); c.width = c.clientWidth * (devicePixelRatio > 1 ? 2 : 1); c.height = c.clientHeight * (devicePixelRatio > 1 ? 2 : 1);
+    if (!this.cur && Engine.last && Engine.last.path) this.show(this.fromSwing(Engine.last)); else this.info();
+    this.list();
+  },
+  list() {
+    const el = $('#rp-list');
+    el.innerHTML = S.saved.length ? S.saved.slice().sort((a, b) => (b.star - a.star) || (b.when - a.when)).map(s =>
+      '<div class="saved"><div class="grow"><b>' + (s.star ? '★ ' : '') + s.name.replace(/</g, '&lt;') + '</b><span class="muted small">' + SPORTS[s.sport].name + ' · ' + new Date(s.when).toLocaleDateString() + '</span></div>' +
+      '<button class="btn sm" data-o="' + s.id + '">Open</button><button class="btn sm" data-s="' + s.id + '">' + (s.star ? 'Unstar' : 'Star') + '</button><button class="btn sm" data-r="' + s.id + '">Rename</button><button class="btn sm danger" data-d="' + s.id + '">✕</button></div>').join('')
+      : '<span class="muted small">Saved shots appear here. They stay on this device.</span>';
+  },
+  frame(dt) {
+    const c = $('#rp-canvas'), x = c.getContext('2d'), W = c.width, H = c.height; x.clearRect(0, 0, W, H);
+    const cam = this.cam, s = this.cur, sc = W / 600;
+    // ground: court lines, scaled down, under the player
+    const sp = SPORTS[s ? s.sport : S.settings.sport], C = sp.court, k = 0.45, gy = -0.95, zo = 1.0;
+    const P = (px, pz) => project3([px * k, gy, pz * k + zo], cam, W, H);
+    x.fillStyle = sp.surface + '55'; x.beginPath(); [[-C.hw, -C.hl], [C.hw, -C.hl], [C.hw, C.hl], [-C.hw, C.hl]].forEach((q, i) => { const a = P(q[0], q[1]); i ? x.lineTo(a[0], a[1]) : x.moveTo(a[0], a[1]); }); x.fill();
+    x.strokeStyle = '#ffffff88'; x.lineWidth = 1.5 * sc;
+    const ln = (a, b, c2, d) => { const p1 = P(a, b), p2 = P(c2, d); x.beginPath(); x.moveTo(p1[0], p1[1]); x.lineTo(p2[0], p2[1]); x.stroke(); };
+    ln(-C.hw, -C.hl, C.hw, -C.hl); ln(C.hw, -C.hl, C.hw, C.hl); ln(C.hw, C.hl, -C.hw, C.hl); ln(-C.hw, C.hl, -C.hw, -C.hl); ln(-C.hw, 0, C.hw, 0); ln(0, -C.hl, 0, C.hl);
+    if (C.svc) { ln(-C.hw, C.svc, C.hw, C.svc); ln(-C.hw, -C.svc, C.hw, -C.svc); ln(0, -C.svc, 0, C.svc); }
+    if (C.kitchen) { ln(-C.hw, C.kitchen, C.hw, C.kitchen); ln(-C.hw, -C.kitchen, C.hw, -C.kitchen); ln(0, -C.hl, 0, -C.kitchen); ln(0, C.kitchen, 0, C.hl); }
+    // body: line from feet to hand, hand marker at origin
+    const o = project3([0, 0, 0], cam, W, H), f0 = project3([0, gy, 0], cam, W, H);
+    x.strokeStyle = '#8fa0c2'; x.lineWidth = 3 * sc; x.beginPath(); x.moveTo(f0[0], f0[1]); x.lineTo(o[0], o[1]); x.stroke();
+    x.fillStyle = '#e8eefc'; x.beginPath(); x.arc(o[0], o[1], 5 * sc, 0, 7); x.fill();
+    if (!s) { x.fillStyle = '#8fa0c2'; x.font = (16 * sc) + 'px system-ui'; x.textAlign = 'center'; x.fillText('No shot yet', W / 2, H / 2); return; }
+    const pts = s.path, T = pts[pts.length - 1].t || 1;
+    if (this.playing) { this.t += dt * 1000 * parseFloat($('#rp-speed').value); if (this.t > T + 500) this.t = 0; }
+    const tt = Math.min(this.t, T); $('#rp-scrub').value = Math.round(1000 * tt / T);
+    let ci = 0; for (let i = 0; i < pts.length; i++) if (pts[i].t <= tt) ci = i;
+    const vmax = SPORTS[s.sport].maxV * 1.1;
+    // ghost frames
+    for (let i = 0; i <= ci; i += Math.max(1, Math.round(pts.length / 12))) this.face(x, pts[i], cam, W, H, sc, 0.14, speedColor(pts[i].v, vmax));
+    // ribbon colored by speed
+    x.lineCap = 'round';
+    for (let i = 1; i <= ci; i++) {
+      const a = project3(pts[i - 1].p, cam, W, H), b = project3(pts[i].p, cam, W, H);
+      x.strokeStyle = speedColor(pts[i].v, vmax); x.lineWidth = (3 + 6 * clamp(pts[i].v / vmax, 0, 1)) * sc; x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.stroke();
+    }
+    // peak-speed marker
+    if (ci >= s.pi) { const m = project3(pts[s.pi].p, cam, W, H); x.strokeStyle = '#fff'; x.lineWidth = 2 * sc; x.beginPath(); x.arc(m[0], m[1], 11 * sc, 0, 7); x.stroke();
+      x.fillStyle = '#fff'; x.font = '700 ' + (13 * sc) + 'px system-ui'; x.textAlign = 'left'; x.fillText('peak ' + fmtSpeed(s.peakV) + (s.sat ? '+' : ''), m[0] + 15 * sc, m[1] - 8 * sc); }
+    if (s.spin && ci >= s.pi) {                                          // contact: face normal (cyan) and spin axis (pink)
+      const hd = pts[s.pi].p, P0 = [hd.x, hd.y, hd.z], arr = (d, col, len) => { const a = project3(P0, cam, W, H), tip = project3([P0[0] + d[0] * len, P0[1] + d[1] * len, P0[2] + d[2] * len], cam, W, H);
+        x.strokeStyle = col; x.lineWidth = 3 * sc; x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(tip[0], tip[1]); x.stroke(); x.fillStyle = col; x.beginPath(); x.arc(tip[0], tip[1], 4 * sc, 0, 7); x.fill(); };
+      arr(s.spin.n, '#4cc9f0', 0.4); const wl = Math.hypot(...s.spin.w); if (wl > 1) arr(s.spin.w.map(q => q / wl), '#ff4fd8', 0.45);
+    }
+    this.face(x, pts[ci], cam, W, H, sc, 1, '#c6f432');
+  },
+  face(x, q, cam, W, H, sc, alpha, col) {
+    const p = q.p, len = Math.hypot(p[0], p[1], p[2]) || 1, sz = len / 1.152, s = [p[0] / len, p[1] / len, p[2] / len], w = q.w;
+    const c = [p[0] * 0.9, p[1] * 0.9, p[2] * 0.9], hand = project3([0, 0, 0], cam, W, H);
+    x.globalAlpha = alpha; x.strokeStyle = col; x.fillStyle = col + (alpha === 1 ? '' : ''); x.lineWidth = 2.5 * sc;
+    const h = project3(p, cam, W, H); x.beginPath(); x.moveTo(hand[0], hand[1]); x.lineTo(h[0], h[1]); x.stroke();
+    x.beginPath();
+    for (let i = 0; i <= 16; i++) { const a = i / 16 * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      const pp = project3([c[0] + s[0] * 0.2 * sz * ca + w[0] * 0.16 * sz * sa, c[1] + s[1] * 0.2 * sz * ca + w[1] * 0.16 * sz * sa, c[2] + s[2] * 0.2 * sz * ca + w[2] * 0.16 * sz * sa], cam, W, H);
+      i ? x.lineTo(pp[0], pp[1]) : x.moveTo(pp[0], pp[1]); }
+    x.stroke(); if (alpha === 1) { x.globalAlpha = 0.18; x.fill(); } x.globalAlpha = 1;
+  }
+};
+Screens.replay = Replay;
+bus.on('swing', sw => { if (sw.hit) { Replay.last = sw; if (App.screen === 'replay') Replay.show(Replay.fromSwing(sw)); } });
+function bindReplay() {
+  const c = $('#rp-canvas');
+  c.addEventListener('pointerdown', e => { Replay.pts.set(e.pointerId, [e.clientX, e.clientY]); c.setPointerCapture(e.pointerId); Replay.pinch0 = 0; });
+  c.addEventListener('pointermove', e => {
+    const m = Replay.pts; if (!m.has(e.pointerId)) return;
+    const prev = m.get(e.pointerId); m.set(e.pointerId, [e.clientX, e.clientY]);
+    if (m.size === 2) { const [a, b] = [...m.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (Replay.pinch0) Replay.cam.dist = clamp(Replay.cam.dist * Replay.pinch0 / d, 1.8, 9); Replay.pinch0 = d; return; }
+    Replay.cam.yaw += (e.clientX - prev[0]) * 0.01; Replay.cam.pitch = clamp(Replay.cam.pitch + (e.clientY - prev[1]) * 0.01, -0.2, 1.4);
+  });
+  const up = e => { Replay.pts.delete(e.pointerId); Replay.pinch0 = 0; };
+  c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+  c.addEventListener('wheel', e => { e.preventDefault(); Replay.cam.dist = clamp(Replay.cam.dist * (1 + e.deltaY * 0.001), 1.8, 9); }, { passive: false });
+  $('#rp-play').addEventListener('click', () => { Replay.playing = !Replay.playing; $('#rp-play').textContent = Replay.playing ? 'Pause' : 'Play'; });
+  $('#rp-scrub').addEventListener('input', e => { const s = Replay.cur; if (!s) return; Replay.playing = false; $('#rp-play').textContent = 'Play'; Replay.t = e.target.value / 1000 * (s.path[s.path.length - 1].t || 1); });
+  $('#rp-save').addEventListener('click', () => {
+    if (!Replay.cur) return toast('Nothing to save yet');
+    if (S.saved.some(s => s.id === Replay.cur.id)) return toast('Already saved');
+    S.saved.push(Replay.cur); if (S.saved.length > 40) S.saved.splice(0, S.saved.length - 40);
+    save(true); Replay.list(); toast('Shot saved');
+  });
+  $('#rp-list').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return; const id = b.dataset.o || b.dataset.s || b.dataset.r || b.dataset.d, s = S.saved.find(x => x.id === id); if (!s) return;
+    if (b.dataset.o) Replay.show(s); else if (b.dataset.s) s.star = !s.star;
+    else if (b.dataset.r) { const n = prompt('Name this shot', s.name); if (n) s.name = n.slice(0, 60); }
+    else if (b.dataset.d) S.saved = S.saved.filter(x => x !== s);
+    save(true); Replay.list();
+  });
+}
+
+/* ================= FIRST-PERSON SCENE (v3) =================
+   A tiny software 3D renderer on a 2D canvas: perspective camera with near-plane clipping and painter's order.
+   World axes: x right, y up, z toward the far end of the table (the opponent). The table is anchored at the origin; the camera is YOU,
+   standing at Sim.pp (x, z) with eye height EYE. Your hand + paddle are drawn from the live tracked pose (Engine.pose).
+   Look and feel follows the reference photo: a plain club room (window + radiator on the left, door at the back), a green table with
+   white lines, a dark-clothed opponent at the far end, and your red paddle in the lower-right foreground. */
+const Scene = {
+  EYE: 1.42, PITCH: 0.2, FOVY: 1.0, RX: 3.4, Z0: -4.4, Z1: 5.4, RY: 2.9,
+  draw(x, W, H, Sm) {
+    const C = Sm.C, sp = Sm.sp, TH = C.tableY, N = 0.08, hy = H * 0.5, f = (H * 0.5) / Math.tan(this.FOVY / 2);
+    const E = [Sm.pp.x, this.EYE, Sm.pp.z], yaw = Math.atan2(-Sm.pp.x * 0.5, 3.2), pitch = this.PITCH;
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sn = Math.sin(pitch);
+    const tr = p => { const vx = p[0] - E[0], vy = p[1] - E[1], vz = p[2] - E[2], xc = vx * cy - vz * sy, z1 = vx * sy + vz * cy; return [xc, vy * cp + z1 * sn, -vy * sn + z1 * cp]; };
+    const pj = c => [W / 2 + f * c[0] / c[2], hy - f * c[1] / c[2]];
+    const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    const clip = pts => { const out = []; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length], ai = a[2] >= N, bi = b[2] >= N; if (ai) out.push(a); if (ai !== bi) out.push(lerp3(a, b, (N - a[2]) / (b[2] - a[2]))); } return out; };
+    const path = c => { x.beginPath(); c.forEach((p, i) => { const q = pj(p); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }); x.closePath(); };
+    const poly = (pts, fill, stroke, lw) => { const c = clip(pts.map(tr)); if (c.length < 3) return; path(c); if (fill) { x.fillStyle = fill; x.fill(); } if (stroke) { x.strokeStyle = stroke; x.lineWidth = lw || 1; x.lineJoin = 'round'; x.stroke(); } };
+    const gpoly = (pts, a, ca, b, cb) => { const A = tr(a), B = tr(b); if (A[2] < N || B[2] < N) return poly(pts, ca); const pa = pj(A), pb = pj(B), g = x.createLinearGradient(pa[0], pa[1], pb[0], pb[1]); g.addColorStop(0, ca); g.addColorStop(1, cb); poly(pts, g); };
+    const line = (a, b, col, lw) => { let A = tr(a), B = tr(b); if (A[2] < N && B[2] < N) return; if (A[2] < N) A = lerp3(A, B, (N - A[2]) / (B[2] - A[2])); else if (B[2] < N) B = lerp3(A, B, (N - A[2]) / (B[2] - A[2])); const p = pj(A), q = pj(B); x.strokeStyle = col; x.lineWidth = lw; x.lineCap = 'butt'; x.beginPath(); x.moveTo(p[0], p[1]); x.lineTo(q[0], q[1]); x.stroke(); };
+    const disc = (c, r, fill) => { const q = tr(c); if (q[2] < N) return; const p = pj(q); x.fillStyle = fill; x.beginPath(); x.arc(p[0], p[1], Math.max(0.6, f * r / q[2]), 0, 6.2832); x.fill(); };
+    const caps = (a, b, ra, rb, fill) => {                                    // tapered round-ended limb
+      let A = tr(a), B = tr(b); if (A[2] < N && B[2] < N) return; if (A[2] < N) A = lerp3(A, B, (N - A[2]) / (B[2] - A[2])); else if (B[2] < N) B = lerp3(A, B, (N - A[2]) / (B[2] - A[2]));
+      const p = pj(A), q = pj(B), pa = Math.max(0.8, f * ra / A[2]), pb = Math.max(0.8, f * rb / B[2]), dx = q[0] - p[0], dy = q[1] - p[1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l;
+      x.fillStyle = fill; x.beginPath(); x.moveTo(p[0] + nx * pa, p[1] + ny * pa); x.lineTo(q[0] + nx * pb, q[1] + ny * pb); x.lineTo(q[0] - nx * pb, q[1] - ny * pb); x.lineTo(p[0] - nx * pa, p[1] - ny * pa); x.closePath(); x.fill();
+      x.beginPath(); x.arc(p[0], p[1], pa, 0, 6.2832); x.fill(); x.beginPath(); x.arc(q[0], q[1], pb, 0, 6.2832); x.fill(); };
+    const box = (x0, x1, y0, y1, z0, z1, top, front, side) => {                // axis-aligned box, faces toward the camera only
+      if (E[1] < y1) {} poly([[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], top);
+      if (E[2] < z0) poly([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], front); else if (E[2] > z1) poly([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], front);
+      if (E[0] < x0) poly([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], side); else if (E[0] > x1) poly([[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], side); };
+    const { RX, Z0, Z1, RY } = this, hw = C.hw, hl = C.hl;
+
+    /* ---------- room ---------- */
+    gpoly([[-RX, 0, Z0], [RX, 0, Z0], [RX, 0, Z1], [-RX, 0, Z1]], [0, 0, -3], '#7f8b87', [0, 0, 5], '#b9c3be');
+    for (let xx = -3; xx <= 3; xx += 0.75) line([xx, 0, Z0], [xx, 0, Z1], 'rgba(50,62,58,.16)', 1);
+    for (let zz = -4; zz <= 5; zz += 0.75) line([-RX, 0, zz], [RX, 0, zz], 'rgba(50,62,58,.16)', 1);
+    poly([[-RX, 0, 0.4], [-RX, 0, 3.0], [-1.0, 0, 4.0], [-1.0, 0, 1.4]], 'rgba(255,255,255,.09)');            // window light on the floor
+    poly([[-RX, 0, Z1], [RX, 0, Z1], [RX, RY, Z1], [-RX, RY, Z1]], '#d6dfd9');                                   // back wall
+    poly([[-RX, 0, Z0], [-RX, 0, Z1], [-RX, RY, Z1], [-RX, RY, Z0]], '#c8d3ce');                                  // left wall
+    poly([[RX, 0, Z0], [RX, 0, Z1], [RX, RY, Z1], [RX, RY, Z0]], '#c2cdc8');                                     // right wall
+    poly([[-RX, RY, Z0], [RX, RY, Z0], [RX, RY, Z1], [-RX, RY, Z1]], '#e9efeb');                                  // ceiling
+    for (let zz = -4; zz <= 5; zz += 1.5) line([-RX, RY, zz], [RX, RY, zz], 'rgba(120,130,126,.25)', 1);
+    for (const lx of [-1.1, 1.1]) for (const lz of [-0.8, 1.8]) poly([[lx - 0.55, RY - 0.01, lz - 0.12], [lx + 0.55, RY - 0.01, lz - 0.12], [lx + 0.55, RY - 0.01, lz + 0.12], [lx - 0.55, RY - 0.01, lz + 0.12]], '#ffffff');   // ceiling lights
+    poly([[-RX, 0, Z0], [-RX, 0, Z1], [-RX, 0.14, Z1], [-RX, 0.14, Z0]], '#a9b5b0'); poly([[RX, 0, Z0], [RX, 0, Z1], [RX, 0.14, Z1], [RX, 0.14, Z0]], '#a9b5b0'); poly([[-RX, 0, Z1], [RX, 0, Z1], [RX, 0.14, Z1], [-RX, 0.14, Z1]], '#a9b5b0');   // skirting
+    // window (left wall) with mullions, sill and radiator below it
+    const wx = -RX + 0.005;
+    poly([[wx, 0.95, 0.5], [wx, 0.95, 3.1], [wx, 2.45, 3.1], [wx, 2.45, 0.5]], '#eef7ff', '#ffffff', Math.max(3, W / 220));
+    for (const zz of [1.37, 2.23]) line([wx, 0.95, zz], [wx, 2.45, zz], '#ffffff', Math.max(3, W / 300));
+    line([wx, 1.7, 0.5], [wx, 1.7, 3.1], '#ffffff', Math.max(3, W / 300));
+    poly([[wx + 0.08, 0.9, 0.45], [wx + 0.08, 0.9, 3.15], [wx, 0.9, 3.15], [wx, 0.9, 0.45]], '#f6f8f7');
+    poly([[wx + 0.01, 0.36, 0.7], [wx + 0.01, 0.36, 2.9], [wx + 0.01, 0.86, 2.9], [wx + 0.01, 0.86, 0.7]], '#f5f7f6', '#b7c0bc', 1);
+    for (let zz = 0.78; zz < 2.9; zz += 0.11) line([wx + 0.02, 0.38, zz], [wx + 0.02, 0.84, zz], 'rgba(110,120,116,.55)', Math.max(1, W / 700));
+    // door (back wall), notice board (right wall)
+    poly([[-2.0, 0, Z1 - 0.005], [-0.5, 0, Z1 - 0.005], [-0.5, 2.15, Z1 - 0.005], [-2.0, 2.15, Z1 - 0.005]], '#eef0ee', '#a9b3ae', Math.max(2, W / 400));
+    line([-1.25, 0, Z1 - 0.01], [-1.25, 2.15, Z1 - 0.01], '#a9b3ae', 2);
+    for (const [a, b] of [[-1.92, -1.32], [-1.18, -0.58]]) poly([[a, 0.3, Z1 - 0.01], [b, 0.3, Z1 - 0.01], [b, 1.9, Z1 - 0.01], [a, 1.9, Z1 - 0.01]], null, 'rgba(120,130,126,.45)', 1);
+    disc([-1.32, 1.05, Z1 - 0.03], 0.025, '#8c9691'); disc([-1.18, 1.05, Z1 - 0.03], 0.025, '#8c9691');
+    poly([[RX - 0.005, 1.2, 0.9], [RX - 0.005, 1.2, 2.6], [RX - 0.005, 1.95, 2.6], [RX - 0.005, 1.95, 0.9]], '#b99f7a', '#8a7352', 2);
+    for (const [a, b, c2, d] of [[1.0, 1.4, 1.35, 1.8], [1.5, 1.9, 1.3, 1.7], [2.0, 2.45, 1.4, 1.85]]) poly([[RX - 0.01, c2, a], [RX - 0.01, c2, b], [RX - 0.01, d, b], [RX - 0.01, d, a]], '#f4f1e6');
+
+    /* ---------- table shadow + legs + opponent ---------- */
+    poly([[-hw - 0.15, 0.001, -hl - 0.1], [hw + 0.25, 0.001, -hl - 0.1], [hw + 0.25, 0.001, hl + 0.1], [-hw - 0.15, 0.001, hl + 0.1]], 'rgba(0,0,0,.20)');
+    const legR = 0.022, lx = hw - 0.1, lz = hl - 0.28;
+    for (const [ax, az] of [[-lx, lz], [lx, lz]]) caps([ax, 0.02, az], [ax, TH - 0.05, az], legR, legR, '#2a2f37');                       // far legs
+    line([-lx, 0.12, lz], [lx, 0.12, lz], '#2a2f37', Math.max(2, W / 450));
+    // opponent (behind the far end) or ball machine
+    const zo = hl + 1.1;
+    if (Sm.mode !== 'machine') {
+      const ox = Sm.oxs, sw = Sm.oppSwing, jacket = '#1d2330', pants = '#12151c', skin = '#d9a98a';
+      caps([ox - 0.1, 0.04, zo], [ox - 0.11, 0.95, zo], 0.06, 0.075, pants); caps([ox + 0.11, 0.04, zo], [ox + 0.1, 0.95, zo], 0.06, 0.075, pants);
+      caps([ox, 0.98, zo], [ox, 1.4, zo], 0.17, 0.19, jacket); caps([ox - 0.2, 1.41, zo], [ox + 0.2, 1.41, zo], 0.07, 0.07, jacket);
+      caps([ox - 0.2, 1.4, zo], [ox - 0.28, 1.15, zo - 0.08], 0.05, 0.045, jacket); caps([ox - 0.28, 1.15, zo - 0.08], [ox - 0.3, 0.96, zo - 0.16], 0.045, 0.04, jacket);
+      const el = [ox + 0.3, 1.14, zo - 0.14], hd = [ox + 0.34, 1.02 + 0.14 * sw, zo - 0.4 - 0.25 * sw];
+      caps([ox + 0.2, 1.4, zo], el, 0.05, 0.045, jacket); caps(el, hd, 0.045, 0.036, jacket); disc(hd, 0.035, skin);
+      caps([ox, 1.46, zo], [ox, 1.53, zo], 0.05, 0.045, skin);
+      disc([ox, 1.64, zo + 0.02], 0.112, '#1b1410'); disc([ox, 1.62, zo], 0.1, skin);
+      caps(hd, [hd[0], hd[1] + 0.07, hd[2]], 0.012, 0.012, '#b58a5b'); disc([hd[0], hd[1] + 0.15, hd[2]], 0.085, '#d33a46'); disc([hd[0], hd[1] + 0.15, hd[2] - 0.004], 0.07, '#e04a56');
+    } else {
+      box(-0.22, 0.22, TH + 0.02, TH + 0.48, hl + 0.35, hl + 0.8, '#59627a', '#3b4357', '#2f3649');
+      disc([0, TH + 0.32, hl + 0.34], 0.06, '#10131b'); caps([-0.12, 0.02, hl + 0.55], [-0.12, TH + 0.02, hl + 0.55], 0.015, 0.015, '#2a2f37'); caps([0.12, 0.02, hl + 0.55], [0.12, TH + 0.02, hl + 0.55], 0.015, 0.015, '#2a2f37');
+    }
+
+    /* ---------- table ---------- */
+    poly([[-hw, TH - 0.055, -hl], [hw, TH - 0.055, -hl], [hw, TH, -hl], [-hw, TH, -hl]], '#0d4529');                                                  // near edge face
+    poly([[-hw, TH - 0.055, -hl], [-hw, TH - 0.055, hl], [-hw, TH, hl], [-hw, TH, -hl]], '#0b3a22'); poly([[hw, TH - 0.055, -hl], [hw, TH - 0.055, hl], [hw, TH, hl], [hw, TH, -hl]], '#0b3a22');
+    gpoly([[-hw, TH, -hl], [hw, TH, -hl], [hw, TH, hl], [-hw, TH, hl]], [0, TH, -hl], '#177044', [0, TH, hl], '#22935a');
+    const W1 = 'rgba(255,255,255,.93)', ew = 0.02;
+    poly([[-hw, TH + 0.001, -hl], [hw, TH + 0.001, -hl], [hw, TH + 0.001, -hl + ew], [-hw, TH + 0.001, -hl + ew]], W1); poly([[-hw, TH + 0.001, hl - ew], [hw, TH + 0.001, hl - ew], [hw, TH + 0.001, hl], [-hw, TH + 0.001, hl]], W1);
+    poly([[-hw, TH + 0.001, -hl], [-hw + ew, TH + 0.001, -hl], [-hw + ew, TH + 0.001, hl], [-hw, TH + 0.001, hl]], W1); poly([[hw - ew, TH + 0.001, -hl], [hw, TH + 0.001, -hl], [hw, TH + 0.001, hl], [hw - ew, TH + 0.001, hl]], W1);
+    poly([[-0.003, TH + 0.001, -hl], [0.003, TH + 0.001, -hl], [0.003, TH + 0.001, hl], [-0.003, TH + 0.001, hl]], 'rgba(255,255,255,.85)');
+    for (const [ax, az] of [[-lx, -lz], [lx, -lz]]) { caps([ax, 0.02, az], [ax, TH - 0.05, az], legR, legR, '#343a44'); }                                   // near legs
+    line([-lx, 0.12, -lz], [lx, 0.12, -lz], '#343a44', Math.max(2, W / 450));
+    // target discs on the far half
+    for (const t of Sm.targets) { const pts = []; for (let i = 0; i < 28; i++) { const a = i / 28 * 6.2832; pts.push([t.x + Math.cos(a) * t.r, TH + 0.003, t.z + Math.sin(a) * t.r]); } poly(pts, 'rgba(255,200,60,.42)', '#ffc83c', 2);
+      const q = tr([t.x, TH, t.z]); if (q[2] > N) { const p = pj(q); x.fillStyle = '#fff'; x.font = '800 ' + Math.max(12, f * 0.07 / q[2]) + 'px system-ui'; x.textAlign = 'center'; x.fillText(t.pts, p[0], p[1] + 4); } }
+
+    /* ---------- ball (behind the net) ---------- */
+    const b = Sm.ball, showBall = b && Sm.state !== 'serve', ballFront = showBall && b.z < 0;
+    const drawBall = () => {
+      const onT = Math.abs(b.x) <= hw && Math.abs(b.z) <= hl && b.y >= TH - 0.01, gy = onT ? TH + 0.002 : 0.002, br = Math.max(sp.ballR * 1.7, 0.03);
+      const sh = tr([b.x, gy, b.z]); if (sh[2] > N) { const p = pj(sh), k = f / sh[2], hgt = Math.max(0, b.y - gy); x.fillStyle = 'rgba(0,0,0,' + (0.32 / (1 + hgt * 2.2)) + ')'; x.beginPath(); x.ellipse(p[0], p[1], Math.max(2, br * k * (1 + hgt * 0.4)), Math.max(1, br * k * 0.4 * (1 + hgt * 0.4)), 0, 0, 6.2832); x.fill(); }
+      Sm.trail.forEach((t, i) => disc(t, br * (0.35 + 0.5 * i / Sm.trail.length), 'rgba(255,255,255,' + (i / Sm.trail.length * 0.28) + ')'));
+      const q = tr([b.x, b.y, b.z]); if (q[2] > N) { const p = pj(q), r = Math.max(2.5, f * br / q[2]), g = x.createRadialGradient(p[0] - r * 0.35, p[1] - r * 0.35, r * 0.1, p[0], p[1], r); g.addColorStop(0, '#fff3d6'); g.addColorStop(0.35, sp.ballColor); g.addColorStop(1, '#b8620a'); x.fillStyle = g; x.beginPath(); x.arc(p[0], p[1], r, 0, 6.2832); x.fill();
+        if (b.w) { const sp2 = Math.hypot(b.w[0], b.w[1], b.w[2]); if (sp2 > 60) { x.strokeStyle = 'rgba(255,255,255,.55)'; x.lineWidth = Math.max(1, r * 0.12); x.beginPath(); x.arc(p[0], p[1], r * 1.35, Sm.spinPhase, Sm.spinPhase + 1.3); x.stroke(); } } } };
+    if (showBall && !ballFront) drawBall();
+
+    /* ---------- net ---------- */
+    const nx = hw + 0.1525, NT = C.net;
+    caps([-nx, TH - 0.01, 0], [-nx, NT + 0.01, 0], 0.012, 0.012, '#15171c'); caps([nx, TH - 0.01, 0], [nx, NT + 0.01, 0], 0.012, 0.012, '#15171c');
+    poly([[-nx, TH, 0], [nx, TH, 0], [nx, NT, 0], [-nx, NT, 0]], 'rgba(20,22,26,.30)');
+    for (let i = 0; i <= 44; i++) { const xx = -nx + (2 * nx) * i / 44; line([xx, TH, 0], [xx, NT, 0], 'rgba(235,240,245,.30)', 1); }
+    for (let j = 1; j < 7; j++) { const yy = TH + (NT - TH) * j / 7; line([-nx, yy, 0], [nx, yy, 0], 'rgba(235,240,245,.28)', 1); }
+    poly([[-nx, NT - 0.012, 0], [nx, NT - 0.012, 0], [nx, NT + 0.004, 0], [-nx, NT + 0.004, 0]], '#f4f6f8');
+    if (showBall && ballFront) drawBall();
+
+    /* ---------- soft light + vignette ---------- */
+    const lg = x.createRadialGradient(W / 2, hy - H * 0.22, 0, W / 2, hy - H * 0.22, H * 0.9); lg.addColorStop(0, 'rgba(255,255,240,.10)'); lg.addColorStop(1, 'rgba(255,255,240,0)'); x.fillStyle = lg; x.fillRect(0, 0, W, H);
+
+    /* ---------- my hand + paddle (foreground) ---------- */
+    this.hand(x, W, H, Sm, { E, tr, pj, f, caps, disc, poly, N, cy, sy });
+
+    const vg = x.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, H * 1.0); vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.45)'); x.fillStyle = vg; x.fillRect(0, 0, W, H);
+  },
+
+  hand(x, W, H, Sm, K) {
+    const { E, tr, pj, f, caps, disc, N, cy, sy } = K;
+    let P = Engine.pose;
+    if (!P) { const s = Math.sin(Sm.anim * Math.PI);                                              // no motion data yet (browser without sensors): a canned swing animation
+      P = { head: [0.15 * s, 1 - 0.55 * s, 0.1 + 1.0 * s], n: [0, 0.2 * s, 1] }; }
+    const sgn = S.settings.hand === 'L' ? -1 : 1, R = [cy * sgn, 0, -sy * sgn], F = [sy, 0, cy];
+    const hand = [E[0] + R[0] * 0.34 + F[0] * 0.55, E[1] - 0.33, E[2] + R[2] * 0.34 + F[2] * 0.55];
+    const A = 0.72, ca = Math.cos(A), sa = Math.sin(A), tilt = v => [v[0], v[1] * ca - v[2] * sa, v[1] * sa + v[2] * ca];   // held like a real paddle: head tipped toward the table
+    const u = V.norm(tilt(V.norm(P.head))), n = V.norm(tilt(V.norm(P.n))), side = V.norm(V.cross(n, u));
+    const at = (o, a, b2, c) => [o[0] + u[0] * a + side[0] * b2 + n[0] * c, o[1] + u[1] * a + side[1] * b2 + n[1] * c, o[2] + u[2] * a + side[2] * b2 + n[2] * c];
+    const ctr = at(hand, 0.19, 0, 0), toCam = V.norm(V.sub(E, ctr)), face = V.dot(n, toCam), vis = face >= 0 ? 1 : -1, fa = Math.abs(face);
+    // forearm + sleeve from below/behind the camera
+    const wrist = at(hand, -0.04, 0, 0), elbow = [hand[0] + R[0] * 0.2 - F[0] * 0.15, hand[1] - 0.34, hand[2] + R[2] * 0.2 - F[2] * 0.15];
+    caps(elbow, wrist, 0.058, 0.04, '#171a22');
+    caps(V.add(wrist, V.mul(V.norm(V.sub(elbow, wrist)), 0.05)), wrist, 0.043, 0.036, '#e1b290');
+    // handle
+    caps(at(hand, -0.01, 0, 0), at(hand, 0.115, 0, 0), 0.0105, 0.0105, '#c9a06b');
+    // blade: rim, rubber face (visible side), sponge edge
+    const ring = (rr, a0, b0, off) => { const pts = []; for (let i = 0; i < 40; i++) { const t = i / 40 * 6.2832; pts.push(tr(at(ctr, Math.cos(t) * a0 * rr, Math.sin(t) * b0 * rr, off))); } return pts; };
+    const fillRing = (cs, fill) => { cs = cs.filter(p => p[2] >= N); if (cs.length < 3) return; x.beginPath(); cs.forEach((p, i) => { const q = pj(p); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }); x.closePath(); x.fillStyle = fill; x.fill(); };
+    fillRing(ring(1.0, 0.087, 0.082, -0.004 * vis), '#0f0f13');                                    // back rubber + rim
+    fillRing(ring(1.0, 0.087, 0.082, 0.0), '#1a1a20');                                              // edge tape
+    const shade = 0.55 + 0.45 * fa, red = [Math.round(214 * shade), Math.round(40 * shade), Math.round(56 * shade)];
+    fillRing(ring(0.93, 0.087, 0.082, 0.004 * vis), 'rgb(' + red + ')');                            // red face
+    const gc = tr(at(ctr, 0.03, -0.025, 0.005 * vis)); if (gc[2] >= N) { const p = pj(gc), r = f * 0.045 / gc[2], g = x.createRadialGradient(p[0], p[1], 0, p[0], p[1], r); g.addColorStop(0, 'rgba(255,220,220,' + (0.30 * fa) + ')'); g.addColorStop(1, 'rgba(255,220,220,0)'); x.fillStyle = g; x.beginPath(); x.arc(p[0], p[1], r, 0, 6.2832); x.fill(); }
+    // fist: thumb + fingers around the handle
+    disc(at(hand, 0.012, 0, 0), 0.034, '#dfae8b'); caps(at(hand, 0.03, 0, 0.012 * vis), at(hand, 0.075, 0.012, 0.012 * vis), 0.013, 0.011, '#e6b896'); caps(at(hand, 0.0, 0.03, 0), at(hand, 0.03, 0.0, 0.02 * vis), 0.012, 0.011, '#d9a784');
+  }
+};
+
+/* ================= SIMULATOR (table tennis) =================
+   You stand at the near end. The ball must bounce on YOUR half first, then you swing as it enters the glowing zone behind the table.
+   TIMING picks the side (early = one way, late = the other; flip with the hand setting).
+   POWER (peak paddle speed) picks the depth: soft = short, firm = deep, too hard = long (off the table).
+   SPIN comes from your live stroke: brush up = topspin, brush down = backspin, brush across = sidespin. Spin curves the ball
+   (Magnus), changes the bounce, and makes the opponent's return harder. Opponent serves and returns carry spin too.
+   The opponent is a simple scripted returner (see oppReturn). Modes: rally, ball machine, targets. */
+
+/* ================= MOVEMENT INPUT =================
+   Walk around the table to reach the ball: left stick / D-pad of a game controller (Gamepad API), WASD or arrow keys, or the on-screen stick.
+   Controller buttons (Xbox / PlayStation layout): A or Cross = start, Y or Triangle = set table edge. */
+const Input = {
+  used: false, keys: {}, joy: [0, 0], padSeen: false, prev: {},
+  read() {
+    const k = this.keys; let x = 0, z = 0;
+    if (k.ArrowLeft || k.KeyA) x -= 1; if (k.ArrowRight || k.KeyD) x += 1; if (k.ArrowUp || k.KeyW) z += 1; if (k.ArrowDown || k.KeyS) z -= 1;
+    x += this.joy[0]; z += this.joy[1];
+    let gps = []; try { gps = navigator.getGamepads ? [...navigator.getGamepads()] : []; } catch (e) {}
+    for (const g of gps) {
+      if (!g || !g.connected) continue; this.padSeen = true;
+      const dz = 0.2, ax = g.axes[0] || 0, ay = -(g.axes[1] || 0), bt = i => !!(g.buttons[i] && g.buttons[i].pressed);
+      if (Math.abs(ax) > dz) x += ax; if (Math.abs(ay) > dz) z += ay;
+      if (bt(14)) x -= 1; if (bt(15)) x += 1; if (bt(12)) z += 1; if (bt(13)) z -= 1;
+      const now = [bt(0), bt(3), bt(9)], pv = this.prev[g.index] || [false, false, false]; this.prev[g.index] = now;
+      if (App.screen === 'sim') { if ((now[0] && !pv[0]) || (now[2] && !pv[2])) Sim.start(); if (now[1] && !pv[1]) Sim.setEdge(); }
+    }
+    const m = Math.hypot(x, z); if (m > 1) { x /= m; z /= m; } if (m > 0.25) this.used = true;
+    return [x, z];
+  },
+  bind() {
+    addEventListener('keydown', e => { if (App.screen !== 'sim') return; if (/^(Arrow|Key[WASD])/.test(e.code)) { this.keys[e.code] = true; e.preventDefault(); } });
+    addEventListener('keyup', e => { delete this.keys[e.code]; });
+    addEventListener('blur', () => { this.keys = {}; });
+    const joy = $('#joy'), knob = $('#joyk'); let id = null;
+    const set = e => { const r = joy.getBoundingClientRect(), R = r.width / 2; let dx = (e.clientX - r.left - R) / R, dy = (e.clientY - r.top - R) / R, m = Math.hypot(dx, dy); if (m > 1) { dx /= m; dy /= m; } this.joy = [dx, -dy]; knob.style.transform = 'translate(' + dx * R * 0.55 + 'px,' + dy * R * 0.55 + 'px)'; };
+    const end = () => { id = null; this.joy = [0, 0]; knob.style.transform = ''; };
+    joy.addEventListener('pointerdown', e => { id = e.pointerId; try { joy.setPointerCapture(id); } catch (er) {} set(e); e.preventDefault(); });
+    joy.addEventListener('pointermove', e => { if (e.pointerId === id) set(e); });
+    joy.addEventListener('pointerup', end); joy.addEventListener('pointercancel', end);
+  }
+};
+
+/* ================= REAL-LIFE WALKING (step counter) =================
+   Phone sensors cannot give true position, so this counts your steps instead: each step moves you ~0.65 m along the direction the paddle face
+   was pointing while you were still. Stand at the real spot that is the table's near edge, tap "Set table edge", then walk. Experimental. */
+const Walk = {
+  lp: 9.81, hp: 0, last: 0, dx: 0, dz: 0, steps: 0, hold: 0, yaw: 0, STEP: 0.65,
+  push(s, P) {
+    const m = Math.hypot(s.ax, s.ay, s.az); this.lp += (m - this.lp) * 0.02;
+    this.hp += ((m - this.lp) - this.hp) * 0.35;
+    const quiet = !P || P.speed < 2.5;
+    if (quiet && P) { const h = Math.hypot(P.n[0], P.n[2]); if (h > 0.4) { const y = Math.atan2(P.n[0], P.n[2]); this.yaw += Math.atan2(Math.sin(y - this.yaw), Math.cos(y - this.yaw)) * 0.01; } }
+    const t = s.t;
+    if (quiet && this.hp > 1.5 && t - this.last > 320 && this.hold === 0) { this.last = t; this.step(); this.hold = 1; }
+    if (this.hp < 0.4) this.hold = 0;
+  },
+  step() { this.steps++; this.dx += Math.sin(this.yaw) * this.STEP; this.dz += Math.cos(this.yaw) * this.STEP; },
+  take() { const r = [this.dx, this.dz]; this.dx = 0; this.dz = 0; return r; }
+};
+
+const Sim = {
+  run: false, mode: 'rally', diff: 1, ball: null, C: null, sp: null, rally: 0, best: 0, score: 0, state: 'idle', timer: 0, oppAt: null, msgT: 0,
+  targets: [], px: 0, ox: 0, oxs: 0, oppSwing: 0, spinPhase: 0, pp: { x: 0, z: -1.75 }, REACH: 0.9, lastSpeed: 0, hitOnce: false, trail: [], anim: 0, lastSpin: null, inSpin: null,
+  enter() { document.body.classList.add('sim'); this.resize(); this.setup(); },
+  leave() { document.body.classList.remove('sim', 'navshow'); this.run = false; this.state = 'idle'; },
+  manual() { const m = S.settings.move || 'auto'; return m === 'manual' || m === 'walk' || (m === 'auto' && Input.used); },
+  setEdge() { this.pp.x = 0; this.pp.z = -1.75; Walk.take(); Walk.yaw = 0; Engine.calibrate(); Engine.resetView(); toast('Table edge set. Stand at the real-life spot where the near edge of the table is, hold your ready pose and keep still for 2 s.', 5000); },
+  bestKey() { return 'airpong.best.' + this.mode; },
+  bump(v) { if (v > this.best) { this.best = v; try { localStorage.setItem(this.bestKey(), v); } catch (e) {} } },
+  setup() {
+    this.sp = sport(); this.C = this.sp.court; this.mode = $('#sim-mode').value; this.diff = +$('#sim-diff').value;
+    this.best = +(localStorage.getItem(this.bestKey()) || 0) || 0;
+    this.rally = 0; this.score = 0; this.ball = null; this.state = 'idle'; this.lastSpin = null; this.inSpin = null; this.px = 0; this.ox = 0; this.oxs = 0; this.trail = []; this.pp.x = 0; this.pp.z = -1.75; this.hitOnce = false; this.oppAt = null;
+    this.targets = this.mode === 'target' ? [{ x: -0.38, z: 0.6, r: 0.24, pts: 1 }, { x: 0.4, z: 0.95, r: 0.2, pts: 2 }, { x: 0, z: 0.35, r: 0.16, pts: 3 }] : [];
+    $('#sim-sub').textContent = this.mode === 'target' ? 'Best score' : 'Best streak'; this.hud(); $('#sim-start').textContent = 'Start'; this.msg('');
+  },
+  hud() {
+    $('#sim-rally').textContent = this.mode === 'target' ? this.score : this.rally;
+    $('#sim-best').textContent = this.best;
+    $('#sim-speed').textContent = this.lastSpeed ? fmtSpeed(this.lastSpeed) : '–';
+    $('#sim-spin').innerHTML = this.lastSpin && this.lastSpin.rpm > 150 ? this.lastSpin.label + ' ' + Math.round(this.lastSpin.rpm / 10) * 10 : '&nbsp;';
+    $('#sim-in').innerHTML = this.inSpin ? 'Incoming: ' + this.inSpin : '&nbsp;';
+  },
+  /* spin of the opponent's serve / return: mostly topspin, some backspin, occasional side; stronger on harder levels */
+  randSpin(serve) {
+    const mag = [90, 200, 340][this.diff] * (serve ? 0.6 : 1) * (0.3 + 0.7 * Math.random()), kind = Math.random();
+    const top = kind < 0.55 ? mag : kind < 0.8 ? -mag * 0.8 : mag * 0.2, side = (Math.random() - 0.5) * 2 * mag * (kind > 0.8 ? 1.2 : 0.35);
+    return [top, side, 0];
+  },
+  msg(t, ms) { const el = $('#sim-msg'); el.textContent = t; el.classList.toggle('on', !!t); clearTimeout(this.msgT); if (t && ms) this.msgT = setTimeout(() => el.classList.remove('on'), ms); },
+  start() { Sfx.init(); this.setup(); this.run = true; this.state = 'serve'; this.timer = 0.9; $('#sim-start').textContent = 'Restart'; this.msg('Get ready…', 800); },
+  /* the opponent (or the ball machine) serves a ball that lands on my half */
+  newBall() {
+    const C = this.C, r = this.sp.ballR, man = this.manual(), ox = (Math.random() - 0.5) * C.hw * (man ? 2.6 : 1.2), tx = man ? clamp(-ox * 0.6 + (Math.random() - 0.5) * C.hw * 0.6, -C.hw * 0.9, C.hw * 0.9) : (Math.random() - 0.5) * C.hw * 1.3, tz = -(0.4 + Math.random() * 0.5);
+    const p0 = { x: ox, y: C.tableY + 0.28, z: C.hl + 0.5 }, T0 = 0.95 - 0.12 * this.diff;
+    const w = this.randSpin(true), { v } = solveShot(p0, { x: tx, y: C.tableY + r, z: tz }, T0, C, w, r);
+    this.ball = { x: p0.x, y: p0.y, z: p0.z, vx: v.x, vy: v.y, vz: v.z, bounces: 0, owner: 'opp', w: w.slice() };
+    this.inSpin = spinLabel(w[0], w[1]); this.hud();
+    this.state = 'incoming'; this.hitOnce = false; this.trail = []; this.ox = ox; this.oppSwing = 1; Sfx.hit('tabletennis', 0.3);
+  },
+  /* the ball is hittable after it has bounced on my half and is travelling toward my end */
+  windowOpen() {
+    const b = this.ball, C = this.C; if (!b || b.owner !== 'opp' || this.hitOnce) return false;
+    const p = this.pp; return b.bounces >= 1 && b.vz < 0 && Math.abs(b.z - p.z) < 0.95 && Math.abs(b.x - p.x) < this.REACH && b.y < C.tableY + 0.95 && b.y > 0.1;
+  },
+  swing(e) {
+    if (!this.run || App.screen !== 'sim' || this.state === 'serve') return;
+    this.anim = 1;
+    if (!this.windowOpen()) { Sfx.whoosh(0.6); const bb = this.ball; if (bb && bb.owner === 'opp' && bb.bounces >= 1 && bb.vz < 0 && Math.abs(bb.z - this.pp.z) < 0.95 && Math.abs(bb.x - this.pp.x) >= this.REACH) this.msg('Too far: move!', 700); return; }
+    const b = this.ball, C = this.C, r = this.sp.ballR, p = e.power == null ? 0.5 : e.power, sp = e.spin || { w: [0, 0, 0], rpm: 0, label: 'Flat' };   // p = peak paddle speed / 16.5 m/s
+    const tm = clamp((this.pp.z + 0.2 - b.z) / 0.7, -1, 1) * (S.settings.hand === 'L' ? -1 : 1);      // timing: -1 early .. +1 late
+    const depth = 0.15 + 0.85 * Math.min(p, 1) + Math.max(0, p - 1.05) * 4;                  // > 1.37 sails off the end
+    const tgt = { x: clamp(b.x * 0.3 + tm * C.hw * 0.85, -C.hw * 1.3, C.hw * 1.3), y: C.tableY + r, z: depth };
+    const T0 = lerp(0.9, 0.42, clamp(p, 0, 1.1)), p0 = { x: b.x, y: Math.max(C.tableY + 0.06, b.y), z: b.z };
+    const { v } = solveShot(p0, tgt, T0, C, sp.w, r);                                        // lands on target through the spin curve
+    Object.assign(b, { x: p0.x, y: p0.y, z: p0.z, vx: v.x, vy: v.y, vz: v.z, bounces: 0, owner: 'me', w: sp.w.slice() });
+    Sfx.hit('tabletennis', clamp(p, 0, 1)); this.hitOnce = true; this.state = 'outgoing'; this.trail = [];
+    this.lastSpeed = lerp(8, 24, clamp(p, 0, 1.2)); this.lastSpin = sp; this.inSpin = null; this.hud();                              // display estimate in m/s
+  },
+  lose(why) {
+    this.state = 'dead'; this.msg(why, 1500); Sfx.beep(false); this.timer = 1.5;
+    if (this.mode !== 'target') this.rally = 0;
+    this.hud();
+  },
+  oppReturn() {
+    const b = this.ball, C = this.C, r = this.sp.ballR, spinRpm = this.lastSpin ? this.lastSpin.rpm : 0, miss = [0.38, 0.2, 0.08][this.diff] + 0.25 * clamp(spinRpm / 5000, 0, 1);   // heavy spin is harder to return
+    if (this.mode === 'rally' && Math.random() < miss) { this.state = 'dead'; this.ball = null; this.msg(spinRpm > 2500 ? 'Spin winner!' : 'Winner!', 1400); this.timer = 1.5; this.hud(); return; }
+    const edge = [0.45, 0.65, 0.85][this.diff], man = this.manual(), tx = man ? -(Math.sign(this.pp.x) || (Math.random() < 0.5 ? -1 : 1)) * C.hw * edge * (0.35 + 0.65 * Math.random()) : (Math.random() * 2 - 1) * C.hw * edge, tz = -(0.35 + Math.random() * 0.8);
+    const p0 = { x: clamp(b.x, -C.hw * 1.2, C.hw * 1.2), y: Math.max(C.tableY + 0.15, b.y), z: Math.max(b.z, C.hl + 0.1) }, T0 = 0.85 - 0.1 * this.diff;
+    const w = this.randSpin(false), { v } = solveShot(p0, { x: tx, y: C.tableY + r, z: tz }, T0, C, w, r);
+    Object.assign(b, { x: p0.x, y: p0.y, z: p0.z, vx: v.x, vy: v.y, vz: v.z, bounces: 0, owner: 'opp', w: w.slice() });
+    this.inSpin = spinLabel(w[0], w[1]); this.hud();
+    this.ox = p0.x; this.oppSwing = 1; this.hitOnce = false; this.state = 'incoming'; this.trail = []; Sfx.hit('tabletennis', 0.5);
+  },
+  move(dt) {
+    const C = this.C, p = this.pp, mv = Input.read();
+    this.oxs += (this.ox - this.oxs) * Math.min(1, dt * 5); this.oppSwing = Math.max(0, this.oppSwing - dt * 3.2);
+    if ((S.settings.move || 'auto') === 'walk') { const d = Walk.take(); p.x += d[0]; p.z += d[1]; p.x += mv[0] * 2.3 * dt; p.z += mv[1] * 1.8 * dt; }
+    else if (this.manual()) { if (Input.used || Math.hypot(mv[0], mv[1]) > 0) { p.x += mv[0] * 2.3 * dt; p.z += mv[1] * 1.8 * dt; } }
+    else if (this.run && this.ball && this.ball.owner === 'opp' && this.ball.bounces >= 1) p.x += (clamp(this.ball.x, -2, 2) - p.x) * Math.min(1, dt * 6);   // assist: slide to the ball
+    else if (this.run) p.x += (0 - p.x) * Math.min(1, dt * 1.5);
+    p.x = clamp(p.x, -2.6, 2.6); p.z = clamp(p.z, -3.3, -1.5);
+  },
+  tick(dt) {
+    this.move(dt);
+    if (!this.run) return;
+    const C = this.C, sp = this.sp;
+    if (this.state === 'serve' || this.state === 'dead') {
+      this.timer -= dt; if (this.timer <= 0) { this.hud(); this.newBall(); }
+      return;
+    }
+    const b = this.ball; if (!b) return;
+    const n = Math.max(1, Math.ceil(dt / (1 / 480)));
+    for (let i = 0; i < n; i++) {
+      for (const ev of stepBall(b, dt / n, C, sp.bounceE, sp.ballR)) {
+        if (ev.type === 'bounce') {
+          Sfx.bounce();
+          if (b.owner === 'me' && b.bounces === 1) {                       // first bounce of my shot must be on THEIR half
+            if (!ev.table || ev.z <= 0) { this.lose(ev.table ? 'Short!' : ev.z > C.hl ? 'Long!' : Math.abs(ev.x) > C.hw ? 'Wide!' : 'Out!'); return; }
+            if (this.mode === 'target') {
+              let pts = 0; for (const t of this.targets) if (Math.hypot(ev.x - t.x, ev.z - t.z) < t.r) pts = Math.max(pts, t.pts);
+              if (pts) { this.score += pts; this.bump(this.score); this.msg('+' + pts, 700); }
+              this.hud(); this.ball = null; this.state = 'dead'; this.timer = 1.1; return;
+            }
+            if (this.mode === 'machine') { this.rally++; this.bump(this.rally); this.hud(); this.ball = null; this.state = 'dead'; this.timer = 1.0; return; }
+            this.rally++; this.bump(this.rally); this.hud(); this.oppAt = 0.28;   // opponent returns shortly after the bounce
+          }
+          if (b.owner === 'opp' && b.bounces >= 2 && !this.hitOnce) { this.lose('Missed!'); return; }
+          if (b.owner === 'me' && b.bounces >= 3) { this.lose('Dead ball'); return; }
+        } else if (ev.type === 'net') {
+          if (b.owner === 'me') { this.lose('Net!'); return; }
+          this.msg('Let! Replay', 900); this.ball = null; this.state = 'dead'; this.timer = 1.0; return;
+        }
+      }
+    }
+    if (b.owner === 'me' && this.oppAt != null) { this.oppAt -= dt; if (this.oppAt <= 0) { this.oppAt = null; this.oppReturn(); return; } }
+    if (b.owner === 'opp' && !this.hitOnce && b.z < this.pp.z - 1.2) { this.lose('Missed!'); return; }
+    this.trail.push([b.x, b.y, b.z]); if (this.trail.length > 12) this.trail.shift();
+    this.spinPhase += (b.w ? b.w[0] * 0.01 : 2) * dt * 6;
+  },
+  frame(dt) {
+    const c = $('#sim-canvas'), x = c.getContext('2d'); if (!this.sp) this.setup();
+    if (c.width !== Math.round(c.clientWidth * this.dpr()) && c.clientWidth) this.resize();
+    this.tick(Math.min(dt, 0.05)); this.anim = Math.max(0, this.anim - dt * 3.5);
+    Scene.draw(x, c.width, c.height, this);
+    this.hints();
+  },
+  dpr() { return Math.min(devicePixelRatio || 1, 1800 / Math.max(1, $('#sim-canvas').clientWidth)); },
+  resize() { const c = $('#sim-canvas'), d = this.dpr(); c.width = Math.round(c.clientWidth * d); c.height = Math.round(c.clientHeight * d); },
+  /* "move left / right" arrows when the ball is outside my reach */
+  hints() {
+    const b = this.ball, L = $('#hint-l'), R = $('#hint-r'); let side = 0;
+    if (this.run && b && b.owner === 'opp' && !this.hitOnce && b.bounces >= 1 && b.vz < 0) { const dx = b.x - this.pp.x; if (Math.abs(dx) > this.REACH * 0.8) side = Math.sign(dx); }
+    L.classList.toggle('on', side < 0); R.classList.toggle('on', side > 0);
+  }
+};
+Screens.sim = Sim;
+bus.on('contact', e => { if (App.screen === 'sim') Sim.swing(e); });   // contact = peak paddle speed; spin comes from the live pose
+function bindSim() {
+  $('#sim-start').addEventListener('click', () => Sim.start());
+  Input.bind();
+  $('#sim-edge').addEventListener('click', () => Sim.setEdge());
+  $('#sim-menu').addEventListener('click', () => document.body.classList.toggle('navshow'));
+  $('#sim-move').value = S.settings.move || 'auto';
+  $('#sim-move').addEventListener('change', e => { S.settings.move = e.target.value; save(); Sim.setup(); Sim.run = false; });
+  addEventListener('resize', () => { if (App.screen === 'sim') Sim.resize(); });
+  $('#sim-mode').addEventListener('change', () => { Sim.run = false; Sim.setup(); });
+  $('#sim-diff').addEventListener('change', () => { Sim.run = false; Sim.setup(); });
+  Sensors.attachFlick($('#sim-canvas'));
+}
+
+/* ================= main loop + boot ================= */
+let _lastF = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - _lastF) / 1000); _lastF = now;
+  try {
+    if (App.screen === 'train') Screens.train.frame();
+    else if (App.screen === 'replay') Replay.frame(dt);
+    else if (App.screen === 'sim') Sim.frame(dt);
+  } catch (e) { console.error(e); }
+  requestAnimationFrame(loop);
+}
+function boot() {
+  $('#app-name').textContent = APP_NAME; document.title = APP_NAME;
+  Engine.rebuild(); bindUI(); bindReplay(); bindSim();
+  Screens.home.refresh(); Sensors.setMode('none');
+  if (window.AirBridge || (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission !== 'function' && 'ondevicemotion' in window)) Sensors.enable();
+  requestAnimationFrame(loop);
+  window.__air = { Walk, S, Engine, Sensors, Sim, Replay, App, Drills, Sfx, bus, Tracker };
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden && Drills.run) Drills.run.paused = true; });
+boot();
+</script>
+</body>
+</html>
